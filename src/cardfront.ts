@@ -15,8 +15,8 @@
  * trimStrings 已实现(随规则带下去,在 applyCardSkin 里对代入的捕获组生效,与 ST filterString 同义)。
  * minDepth/maxDepth 已实现(随规则带下去,由**遍历消息序列的调用方**用 rulesAtDepth 筛——
  * 只有它知道当前是第几条;规则应用点 applyCardSkin 拿不到位置,故筛在进它之前)。
- * 页面级 `<style>`/`<script>`:显示向规则的替换串在此包成围栏整份文档(framePageScopedStyles),
- * 走现成的 iframe 通道——梨园不放开页面作用域,靠 iframe 隔离顶掉酒馆的 `.mes_text` 前缀那套。
+ * 页面级 `<style>`:显示向规则只标记需要隔离的片段；应用时根据替换点决定是否另起 iframe，
+ * 已在作者完整界面中的片段沿用该界面的样式作用域，不嵌入第二份文档。
  *
  * 载荷纪律:hello 与 GET /api/cardfront 必须同源(buildCardFrontSnapshot),避免「REST 有规则、对话流无规则」。
  */
@@ -30,6 +30,8 @@ export interface DisplayRule {
 	source: string;
 	flags: string;
 	replace: string;
+	/** 显示侧样式片段：仅在替换点位于作者 HTML 界面之外时包装成静态文档。 */
+	isolateStyles?: true;
 	/** ST trimStrings:代入替换串的捕获组里,这些子串要先删掉(engine.js:457 filterString) */
 	trim?: string[];
 	/** ST minDepth:只对第 N 条往前(更旧)的消息生效;无限定则不带此字段 */
@@ -214,45 +216,21 @@ function hasTopLevelStyle(replace: string): boolean {
 }
 
 /**
- * 页面级 `<style>` → 把替换串包成一份围栏完整文档,交给现成的围栏→iframe 通道。
- *
- * 酒馆的做法是把 `<style>` percent-encode 成 `<custom-style>` 偷渡过 sanitize,再给每条
- * selector 加 `.mes_text ` 前缀、class 改名 `custom-*`(script.js:1907 encodeStyleTags)——
- * 干的正是「别让作者 CSS 漏到宿主界面上」。梨园不放开页面作用域,改用更强的隔离:
- * 连同它要装扮的 HTML 一起进 iframe,作用域天然只到框里,预设 CSS 碰不到梨园界面。
- *
- * 不包的后果实测过(某张卡的`[美化]状态栏`规则):`<style>` 被显示层的 unwrap 剥掉 →
- * 737 字 CSS 源码当正文上屏,容器 div 一起没了,只剩裸数值。
- *
- * 判据认形态不认名字:**替换串的顶层节点里出现 `<style>`,且它还不是围栏/整份文档**。
- * - 内联 `style=` 属性不是 `<style>` 元素 → 不受影响(15 条内联规则原样走老路)
- * - 已是围栏整份文档的(11 条)本来就能渲染 → 原样不动
- * - 合成的文档不带自己的基线 CSS:透明底/零边距/自动量高由 frameDoc 的 seamless 注入,
- *   样式主权留给作者(那 6 条都自带完整样式,连 `white-space:pre-line` 都写了)
- * - 前后补空行:围栏必须落在行首(findFencedHtmlDocument 要求 `^|\n`),而替换点可能在句中
- *
- * ⚠ **合成的帧必须是静态的**——这不是洁癖,是不越权:
- * `HtmlFrame` 在 seamless + 有脚本时给的 sandbox 含 `allow-same-origin`(同源脚本可读父页 DOM)。
- * 而本机制要解的是「CSS 渲染」,不是「让作者 JS 开始执行」。实测 6 条里 5 条压根没有脚本;
- * 唯一带 `<script>` 的(双人成行 `CoT-简约美化-YO`)脚本内容正是 `window.parent` + MutationObserver。
- * 那些脚本在今天也不执行(被 unwrap 成裸文本),不该因为一次 CSS 修复就获得页面级权限。故:
- * - `<script>` 元素一律不进合成文档(顺带也不再当裸 JS 上屏)
- * - 残留内联 `on*=` 事件的整条不接,原样留给老路径(宁可维持现状,不悄悄发权限)
- *
- * ⚠ 边界:包装约 110 字,若某条替换串正好在 cardSkin 的 8000 字「整页卡」阈值边缘,
- * 会把 `$&` 的展开口径推过界。实测 6 条最长 6195 字,离阈值尚远。
+ * 顶层样式片段需要 iframe 隔离，但编译时还不知道它会替换在正文还是已有界面里。
+ * 此处只标记并剔除片段脚本；applyCardSkin 在实际替换点决定是否包装。
+ * 合成文档只解决 CSS 隔离，不因此给原先不执行的脚本或内联事件发权限。
  */
-function framePageScopedStyles(replace: string): string {
-	if (!replace || !/<\s*style\b/i.test(replace)) return replace;
-	// 已经是围栏 / 裸整份文档 → 现成通道已认领,别插手
-	if (/(?:^|\n)```/.test(replace)) return replace;
+function isolatePageScopedStyles(rule: DisplayRule): DisplayRule {
+	const replace = rule.replace;
+	if (!replace || !/<\s*style\b/i.test(replace)) return rule;
+	if (/(?:^|\n)```/.test(replace)) return rule;
 	const t = replace.trim();
 	const head = t.slice(0, 80).toLowerCase();
-	if (head.startsWith("<!doctype html") || head.startsWith("<html")) return replace;
-	if (!hasTopLevelStyle(t)) return replace;
+	if (head.startsWith("<!doctype html") || head.startsWith("<html")) return rule;
+	if (!hasTopLevelStyle(t)) return rule;
 	const inert = t.replace(/<script\b[\s\S]*?<\/script\s*>/gi, "").trim();
-	if (/\bon[a-z]+\s*=/i.test(inert)) return replace; // 想要交互的部件本机制不接
-	return `\n\n\`\`\`html\n<!DOCTYPE html>\n<html>\n<head><meta charset="utf-8" /></head>\n<body>\n${inert}\n</body>\n</html>\n\`\`\`\n`;
+	if (/\bon[a-z]+\s*=/i.test(inert)) return rule;
+	return { ...rule, replace: inert, isolateStyles: true };
 }
 
 export function displayRules(scripts: unknown[]): DisplayRule[] {
@@ -266,8 +244,8 @@ export function displayRules(scripts: unknown[]): DisplayRule[] {
 		if (r.promptOnly === true && r.markdownOnly !== true) continue; // 纯送模侧,见 promptRules
 		const rule = parseRuleShape(r, "");
 		if (!rule) continue;
-		// 页面级 CSS 只在显示侧成立;promptRules 不做这一步(送模历史里不该出现围栏文档)
-		out.push({ ...rule, replace: framePageScopedStyles(rule.replace) });
+		// 送模侧不标记样式隔离，仍保留作者原始替换串。
+		out.push(isolatePageScopedStyles(rule));
 	}
 	return out;
 }

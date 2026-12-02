@@ -181,7 +181,8 @@ export function splitHtmlParts(text: string): TextPart[] {
 	if (found) {
 		const parts: TextPart[] = [];
 		const pre = text.slice(0, found.start);
-		if (pre.trim()) parts.push(...splitTopLevelBlocks(pre));
+		// 前缀也可能是作者的完整裸 HTML 界面，不能降级成顶层元素碎片。
+		if (pre.trim()) parts.push(...splitHtmlParts(pre));
 		parts.push({ kind: "html", html: found.html, scripts: found.scripts });
 		const post = text.slice(found.end);
 		// 后缀可能还有下一份 ```html 文档（实卡的多 state + options）

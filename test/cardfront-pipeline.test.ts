@@ -86,6 +86,51 @@ test("pipeline: 页面级 CSS 端到端——不再被 unwrap 剥成裸 CSS 上�
 	assert.ok(!outside.includes(".xzs{"), "CSS 不得留在正文里");
 });
 
+for (const envelope of ["fenced", "bare", "rootless"] as const) {
+	test(`pipeline: ${envelope} 界面内的样式片段不得另起文档或截断后续脚本`, () => {
+		const doc = '<head><title>完整界面</title></head><body><main>正文内容<img-slot>inline</img-slot><button id="next">下一项</button></main><script>document.getElementById("next").onclick = () => { document.body.dataset.clicked = "yes"; };</script></body>';
+		const html = envelope === "rootless" ? doc : `<!DOCTYPE html><html>${doc}</html>`;
+		const wrapped = envelope === "bare" ? html : `\`\`\`html\n${html}\n\`\`\``;
+		const rules = displayRules([{
+			scriptName: "图片片段",
+			findRegex: "/<img-slot>(.*?)<\\/img-slot>/g",
+			replaceString: '<style>.illustration{width:100%}</style><figure class="illustration"><img alt="$1" src="about:blank"></figure>',
+			placement: [2], markdownOnly: true,
+		}]);
+		const skin = { rules, ...macros };
+		const displayed = prepareDisplayText(`开场说明\n${wrapped}\n\n框外图片：<img-slot>outside</img-slot>`, skin);
+		const parts = splitRichContentParts(displayed, skin);
+		const frames = parts.filter((p) => p.kind === "html");
+		assert.equal(frames.length, 2, "完整界面一帧，框外图片单独隔离；内层图片不得增加帧");
+		assert.ok(frames[0].html.includes('<img alt="inline"'), "内层图片仍在正文界面中");
+		assert.ok(frames[0].html.includes('<button id="next">下一项</button>'), "图片后的选项仍在同一界面");
+		assert.ok(frames[0].html.includes('document.body.dataset.clicked = "yes"'), "后续脚本不能被截到正文里");
+		assert.equal(frames[0].scripts, true);
+		assert.equal(frames[0].html.includes("```"), false, "完整界面内部不得被注入新的文档围栏");
+		assert.ok(frames[1].html.includes('<img alt="outside"'));
+		assert.equal(frames[1].scripts, false);
+		const prose = parts.filter((p) => p.kind === "text").map((p) => p.text).join("");
+		assert.match(prose, /开场说明/);
+		assert.match(prose, /框外图片/);
+		assert.doesNotMatch(prose, /document\.getElementById|<script>|<\/body>|illustration\{/);
+	});
+}
+
+test("pipeline: 后置样式仍与片段同框，捕获正文不泄漏到框外", () => {
+	const rules = displayRules([{
+		scriptName: "后置样式",
+		findRegex: "/<panel>([\\s\\S]*?)<\\/panel>/g",
+		replaceString: '<div class="panel">$1</div><style>.panel{white-space:pre-line}</style>',
+		placement: [2], markdownOnly: true,
+	}]);
+	const skin = { rules, ...macros };
+	const parts = splitRichContentParts(prepareDisplayText("界面外正文\n<panel>数值：42</panel>", skin), skin);
+	assert.deepEqual(parts.map((p) => p.kind), ["text", "html"]);
+	if (parts[1].kind !== "html") return;
+	assert.match(parts[1].html, /<div class="panel">数值：42<\/div><style>\.panel\{/);
+	assert.equal(parts[1].scripts, false);
+});
+
 test("pipeline: 提取→应用→混排切分→无痕 srcdoc", () => {
 	const rules = displayRules(extractRegexScripts(sampleRaw));
 	assert.equal(rules.length, 2);

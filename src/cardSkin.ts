@@ -6,6 +6,7 @@
  */
 
 import type { DisplayRule } from "./cardfront.ts";
+import { startsWithMarkup } from "./htmlMarkup.ts";
 
 const escapeReg = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
@@ -262,6 +263,22 @@ export function applySkinKeepingBody(
 	return pieces.map((p) => applyCardSkin(p, rules, macros)).join("");
 }
 
+/** 已有界面的范围；只在样式片段命中时扫描，避免在完整界面里再嵌一份文档。 */
+function htmlScopes(text: string): Array<{ start: number; end: number }> {
+	const scopes: Array<{ start: number; end: number }> = [];
+	const fences = /(?:^|\n)[ \t]*```[^\n`]*\r?\n([\s\S]*?)\r?\n[ \t]*```[ \t]*(?=\r?\n|$)/g;
+	for (let m = fences.exec(text); m; m = fences.exec(text)) {
+		if (startsWithMarkup(m[1])) scopes.push({ start: m.index, end: fences.lastIndex });
+	}
+	const roots = /<(html|head|body)(?:\s[^>]*)?>[\s\S]*?<\/\1\s*>/gi;
+	for (let m = roots.exec(text); m; m = roots.exec(text)) {
+		if (!scopes.some((s) => m!.index >= s.start && roots.lastIndex <= s.end)) {
+			scopes.push({ start: m.index, end: roots.lastIndex });
+		}
+	}
+	return scopes.sort((a, b) => a.start - b.start);
+}
+
 export function applyCardSkin(
 	text: string,
 	rules: DisplayRule[],
@@ -269,6 +286,7 @@ export function applyCardSkin(
 ): string {
 	let out = text;
 	let lower: string | null = null;
+	let scopes: ReturnType<typeof htmlScopes> | undefined;
 	for (const r of rules) {
 		try {
 			const source = substMacros(r.source, macros, r.substituteRegex !== 1);
@@ -285,15 +303,26 @@ export function applyCardSkin(
 			const re = new RegExp(source, r.flags);
 			const template = substMacros(r.replace, macros, false);
 			const before = out;
+			let scopeIndex = 0;
 			out = out.replace(re, (match, ...args) => {
 				// args: g1, g2, …, offset, input[, groupsObj]
 				const last = args[args.length - 1];
 				const hasNamed = typeof last === "object" && last !== null;
 				const captEnd = hasNamed ? args.length - 3 : args.length - 2;
 				const captures = args.slice(0, Math.max(0, captEnd)) as Array<string | undefined>;
-				return expandSkinReplacement(template, match, captures, r.trim);
+				const replacement = expandSkinReplacement(template, match, captures, r.trim);
+				if (!r.isolateStyles) return replacement;
+				scopes ??= htmlScopes(before);
+				const offset = args[captEnd] as number;
+				while (scopeIndex < scopes.length && scopes[scopeIndex].end <= offset) scopeIndex++;
+				const scope = scopes[scopeIndex];
+				if (scope && offset >= scope.start && offset + match.length <= scope.end) return replacement;
+				return `\n\n\`\`\`html\n<!DOCTYPE html>\n<html>\n<head><meta charset="utf-8" /></head>\n<body>\n${replacement}\n</body>\n</html>\n\`\`\`\n`;
 			});
-			if (out !== before) lower = null; // 文本变了，小写缓存作废
+			if (out !== before) {
+				lower = null;
+				scopes = undefined;
+			}
 		} catch {
 			// 单条坏规则不拖累整条管线
 		}

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { expandSkinReplacement } from "../src/cardSkin.ts";
+import { applyCardSkin, expandSkinReplacement } from "../src/cardSkin.ts";
 import { htmlLooksInteractive } from "../web/src/htmlEmbed.ts";
 import {
 	buildCardFrontSnapshot,
@@ -217,22 +217,6 @@ const pageScopedScript = {
 	promptOnly: false,
 };
 
-test("页面级 <style>: 替换串包成围栏整份文档,样式与结构同框(两种顺序都认)", () => {
-	const styleFirst = displayRules([pageScopedScript])[0].replace;
-	assert.match(styleFirst, /```html\n<!DOCTYPE html>/, "合成围栏整份文档,走现成 iframe 通道");
-	assert.match(styleFirst, /^\n\n```html/, "围栏必须落在行首——替换点可能在句中");
-	const doc = /```html\n([\s\S]*?)\n```/.exec(styleFirst)?.[1] ?? "";
-	assert.ok(/<style/.test(doc) && /class="xzs"/.test(doc), "样式与结构必须同框,分家了样式就管不到结构");
-	assert.ok(doc.includes("$1"), "捕获组占位符原样保留,展开仍归 applyCardSkin");
-
-	// 实卡常见形态:div 在前、style 在后(实测 6 条里 4 条是这个顺序)
-	const styleLast = displayRules([
-		{ ...pageScopedScript, replaceString: '<div class="mvu">$1</div>\n<style>.mvu{color:red}</style>' },
-	])[0].replace;
-	const doc2 = /```html\n([\s\S]*?)\n```/.exec(styleLast)?.[1] ?? "";
-	assert.ok(/class="mvu"/.test(doc2) && /<style/.test(doc2), "顺序颠倒也整段包进同一份文档——顺序不是判据");
-});
-
 test("页面级: 连续顶层节点整段包一份;<script> 剔掉不进框(不靠一次 CSS 修复给预设 JS 发权限)", () => {
 	// 双人成行 CoT-简约美化-YO 形态:style → 注释 → details → script 四节点
 	const rule = displayRules([
@@ -242,8 +226,8 @@ test("页面级: 连续顶层节点整段包一份;<script> 剔掉不进框(不�
 				'<style>.c{color:#000}</style>\n<!-- MODULE: HTML_CARD -->\n<details class="c">$1</details>\n<script>window.parent.document</script>',
 		},
 	])[0];
-	assert.equal(rule.replace.match(/```html/g)?.length, 1, "四个节点包成一份文档,不是四个 iframe");
-	const doc = /```html\n([\s\S]*?)\n```/.exec(rule.replace)?.[1] ?? "";
+	const rendered = applyCardSkin("<StatusBar>状态正文</StatusBar>", [rule], { charName: "角色", userName: "用户" });
+	const doc = /```html\n([\s\S]*?)\n```/.exec(rendered)?.[1] ?? "";
 	assert.ok(/<style/.test(doc), "样式在内");
 	assert.ok(/<details/.test(doc), "注释没把段截断,details 也在内");
 	// HtmlFrame 在 seamless+有脚本时给的 sandbox 含 allow-same-origin(可读父页 DOM)。
@@ -251,23 +235,6 @@ test("页面级: 连续顶层节点整段包一份;<script> 剔掉不进框(不�
 	assert.ok(!/<script/i.test(doc), "<script> 不进合成文档");
 	assert.ok(!doc.includes("window.parent"), "脚本正文也不留(否则又是裸 JS 上屏)");
 	assert.equal(htmlLooksInteractive(doc), false, "合成的帧必须是静态的——这是 sandbox 不带 same-origin 的前提");
-});
-
-test("页面级: 带内联 on*= 事件的部件不接,原样留给老路径(宁可维持现状,不悄悄发权限)", () => {
-	const withHandler = '<style>.c{color:red}</style>\n<div class="c" onclick="alert(1)">$1</div>';
-	assert.equal(displayRules([{ ...pageScopedScript, replaceString: withHandler }])[0].replace, withHandler);
-});
-
-test("页面级: 认形态不认名字——内联 style= / 已围栏 / 裸整份文档 / 嵌套 style 一律不动", () => {
-	const same = (replaceString: string, why: string) => {
-		assert.equal(displayRules([{ ...pageScopedScript, replaceString }])[0].replace, replaceString, why);
-	};
-	same('<div style="color:red">$1</div>', "内联 style= 属性不是 <style> 元素(15 条内联规则走老路)");
-	same("```html\n<!DOCTYPE html>\n<html><body><style>.a{}</style><div>$1</div></body></html>\n```", "已围栏:现成通道已认领");
-	same("<!DOCTYPE html><html><body><style>.a{}</style>$1</body></html>", "裸整份文档:同上");
-	same('<div class="wrap"><style>.a{}</style>$1</div>', "style 嵌在 div 内部＝不是顶层,是它自己的事");
-	same("『$1』", "纯文本替换");
-	same("<div>$1", "未闭合不成元素,宁缺毋错");
 });
 
 test("页面级: 只在显示侧成立——promptRules 不许把围栏文档塞进送模历史", () => {
