@@ -1723,7 +1723,17 @@ try{
   // 变量系统全作用域（刀3：chat / message / script / character / preset / global / extension）
   if(!g.__liyuanScopedVars){
     var pwScoped=pw0&&pw0.__liyuanScopedVars;
-    g.__liyuanScopedVars=pwScoped||{chat:{},message:{},script:{},character:{},preset:{},global:{},extension:{}};
+    g.__liyuanScopedVars=pwScoped||{sessions:{},script:{},character:{},preset:{},global:{},extension:{}};
+  }
+  // 楼层号只在当前会话内唯一；不能让上一张卡的第 0 楼覆盖新卡的第 0 楼。
+  function chatVariableKey(ctx){
+    var c=ctx||readRuntimeCtx()||{};
+    return c.sessionId?String(c.sessionId):JSON.stringify([c.card||"",c.chatId||null]);
+  }
+  function chatScopedVars(ctx){
+    var sessions=g.__liyuanScopedVars.sessions||(g.__liyuanScopedVars.sessions={});
+    var key=chatVariableKey(ctx);
+    return sessions[key]||(sessions[key]={chat:{},message:{}});
   }
   g.__liyuanSeedScriptVars=function(sid,initData){
     if(!sid||!initData||typeof initData!=="object")return;
@@ -1761,6 +1771,7 @@ try{
   if(typeof g.__liyuanAuthorVarsRead!=="function"){
     var AV_KEY=function(t,subId){
       var scope=String(t||"chat").toLowerCase();
+      if(scope==="chat")return "liyuan.authorVars.chat."+encodeURIComponent(chatVariableKey());
       if(scope==="script")return "liyuan.authorVars.script."+(subId||g.getScriptId()||"default");
       if(scope==="extension")return "liyuan.authorVars.ext."+(subId||"default");
       return "liyuan.authorVars."+(scope==="script"?"script":scope==="global"?"global":scope);
@@ -1772,7 +1783,7 @@ try{
         if(scope==="chat"){
           var base=deepClone(rawMvuTree());
           if(ctx&&ctx.scriptVars&&ctx.scriptVars.chat)baseMerge(base,ctx.scriptVars.chat);
-          if(g.__liyuanScopedVars.chat)baseMerge(base,g.__liyuanScopedVars.chat);
+          baseMerge(base,chatScopedVars(ctx).chat);
           var rawChat=g.localStorage&&g.localStorage.getItem(AV_KEY("chat"));
           if(rawChat)baseMerge(base,JSON.parse(rawChat));
           return base;
@@ -1783,9 +1794,8 @@ try{
           if(ctx&&ctx.scriptVars&&ctx.scriptVars.messages&&ctx.scriptVars.messages[String(mid)]){
             baseMerge(msgBase,ctx.scriptVars.messages[String(mid)]);
           }
-          if(g.__liyuanScopedVars.message&&g.__liyuanScopedVars.message[String(mid)]){
-            baseMerge(msgBase,g.__liyuanScopedVars.message[String(mid)]);
-          }
+          var msgScoped=chatScopedVars(ctx).message[String(mid)];
+          if(msgScoped)baseMerge(msgBase,msgScoped);
           return msgBase;
         }
         if(scope==="script"){
@@ -1823,7 +1833,7 @@ try{
         var cur=mode==="replace"?{}:g.__liyuanAuthorVarsRead(scope,subId);
         var next=mode==="replace"?deepClone(patch||{}):baseMerge(cur,patch||{},function(_l,r){return Array.isArray(r)?deepClone(r):undefined;});
         if(scope==="chat"){
-          g.__liyuanScopedVars.chat=deepClone(next);
+          chatScopedVars().chat=deepClone(next);
           if(next.stat_data&&typeof next.stat_data==="object"){
             g.__liyuanVariables={stat_data:deepClone(next.stat_data)};
             var pw=parentWin();
@@ -1831,7 +1841,7 @@ try{
           }
         }else if(scope==="message"){
           var mid=subId===undefined||subId==="latest"?g.getLastMessageId():(Number(subId)<0?Math.max(0,g.getLastMessageId()+1+Number(subId)):Number(subId));
-          g.__liyuanScopedVars.message[String(mid)]=deepClone(next);
+          chatScopedVars().message[String(mid)]=deepClone(next);
           if(next.stat_data&&typeof next.stat_data==="object"){
             g.__liyuanVariables={stat_data:deepClone(next.stat_data)};
             var pw2=parentWin();
@@ -1844,7 +1854,7 @@ try{
         }else if(scope==="global"||scope==="preset"||scope==="character"){
           g.__liyuanScopedVars[scope]=deepClone(next);
         }
-        if(g.localStorage)g.localStorage.setItem(AV_KEY(scope,subId),JSON.stringify(next));
+        if(scope!=="message"&&g.localStorage)g.localStorage.setItem(AV_KEY(scope,subId),JSON.stringify(next));
         if(g.Liyuan&&typeof g.Liyuan.call==="function"){
           try{
             var writeParams={scope:scope,mode:mode==="replace"?"replace":"merge",data:next};
@@ -2165,13 +2175,14 @@ try{
   g.getChatMessages=function(range,opts){
     var d=g.getAllVariables();
     var c=readRuntimeCtx();
+    var scopedMessages=chatScopedVars(c).message;
     var list=c&&Array.isArray(c.messages)?c.messages:null;
     if(!list||!list.length){
       return [{message_id:0,name:"",role:"assistant",is_hidden:false,message:"",mes:"",data:d,extra:{},variables:d,swipe_id:0,swipes:[""],swipes_data:[d],swipes_info:[{}]}];
     }
     var mapped=list.map(function(m,idx){
       var txt=String((m&&(m.message!=null?m.message:m.text))||"");
-      var msgVars=(g.__liyuanScopedVars&&g.__liyuanScopedVars.message&&g.__liyuanScopedVars.message[String(idx)])||m.data||d;
+      var msgVars=scopedMessages[String(idx)]||m.data||d;
       var role=m.role||"assistant";
       var hidden=Boolean(m.is_hidden);
       var item={
@@ -4064,9 +4075,10 @@ try{
     var charName=c?String(c.charName||""):"";
     var userName=c?String(c.userName||""):"";
     var rawMsgs=(c&&Array.isArray(c.messages))?c.messages:[];
+    var scopedMessages=chatScopedVars(c).message;
     var stChat=rawMsgs.map(function(m,idx){
       var txt=String((m&&(m.message!=null?m.message:m.text))||"");
-      var mVars=(g.__liyuanScopedVars&&g.__liyuanScopedVars.message&&g.__liyuanScopedVars.message[String(idx)])||m.data||g.getAllVariables();
+      var mVars=scopedMessages[String(idx)]||m.data||g.getAllVariables();
       return {
         name:m.name||(m.role==="user"?userName:charName),
         is_user:m.role==="user",

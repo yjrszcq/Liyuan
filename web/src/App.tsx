@@ -1105,6 +1105,7 @@ welcomeRef.current = welcome;
 			// 旧服务端没有这个字段：什么都不做（没有页面级脚本这回事）
 			if (!manifest) return;
 			const sig = authorScriptSig(manifest);
+			const sessionId = sessionIdRef.current;
 			if (sig === authorSigRef.current) return; // 同一批脚本，宿主不必重启
 			authorSigRef.current = sig;
 			if (!manifest.length) {
@@ -1116,10 +1117,10 @@ welcomeRef.current = welcome;
 				const r = await apiGet<{ enabled: boolean; scripts?: AuthorScript[] }>("/api/cardfront?scripts=1", {
 					bypassCache: true,
 				});
-				if (authorSigRef.current === sig) setAuthorScripts(r.enabled ? (r.scripts ?? []) : []);
+				if (sessionIdRef.current === sessionId && authorSigRef.current === sig) setAuthorScripts(r.enabled ? (r.scripts ?? []) : []);
 			} catch {
 				// 拉不到就当没有：球不出现，不影响正文与其它面板
-				if (authorSigRef.current === sig) authorSigRef.current = "";
+				if (sessionIdRef.current === sessionId && authorSigRef.current === sig) authorSigRef.current = "";
 			}
 		},
 		[],
@@ -1176,6 +1177,14 @@ welcomeRef.current = welcome;
 					setUserName(frame.userName);
 					// wire timeline → 本地 segments：持久化的时间线在刷新后仍按时序渲染
 					const sameSession = sessionIdRef.current === frame.sessionId;
+					sessionIdRef.current = frame.sessionId;
+					if (!sameSession) {
+						// 新会话不得携带上一会话的异步变量或仍在装载的作者脚本。
+						runtimeFetchSeqRef.current++;
+						setLoadedScriptVars({});
+						authorSigRef.current = "";
+						setAuthorScripts([]);
+					}
 					const keepComposerFocus = document.activeElement === inputRef.current;
 					setMessages(
 						frame.messages.map((m) => {
@@ -1226,8 +1235,7 @@ welcomeRef.current = welcome;
 					clearStream();
 					resetSegs();
 					// 切到别的会话：清空会话内数据（同会话的命令后重放则保留）
-					if (sessionIdRef.current !== frame.sessionId) {
-						sessionIdRef.current = frame.sessionId;
+					if (!sameSession) {
 						setWarnings([]);
 						setActiveChoice(null);
 						turnActsRef.current = [];
@@ -2914,7 +2922,7 @@ const send = useCallback(() => {
 			  * 页面级作者脚本宿主：卡/预设声明的悬浮球等常驻 UI 在此起跑，产物挂到父页 body。
 			  * 帧自身零尺寸不可见，放在这里只为跟着 App 的生命周期走（换卡即换帧、卸载即收 DOM）。
 			  */}
-			<ScriptHost scripts={runtimePresetReady ? authorScripts : []} />
+			<ScriptHost key={sessionIdRef.current} scripts={runtimePresetReady ? authorScripts : []} />
 
 			<div className="toasts">
 				<UpdateToast
@@ -3338,7 +3346,7 @@ const send = useCallback(() => {
 						)}
 <div className="list" ref={listRef} onScroll={onScroll} onPointerDown={() => composerTools && setComposerTools(false)}>
 {repairWorkspace && <StateRepairWorkspace key={sessionIdRef.current} sessionId={sessionIdRef.current} setInput={setInput} sendRef={repairSendRef} toast={pushToast} onExit={enterRepairWorkspace} onApplied={() => { setStatusBranchVersion((version) => version + 1); void refreshWorldState(); }} />}
-<div id="chat" className="flow" hidden={repairWorkspace}>
+<div id="chat" className="flow" key={sessionIdRef.current} hidden={repairWorkspace}>
 							{/* 欢迎区嵌在聊天流（学 ST）：顶栏/侧栏/输入框仍可用 */}
 							{welcome ? (
 								<WelcomePanel

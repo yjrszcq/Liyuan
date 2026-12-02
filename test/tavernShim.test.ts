@@ -188,9 +188,10 @@ function createIframeSandbox(opts?: {
 	parentWin?: Record<string, unknown>;
 	messages?: Array<{ message_id: number; role: "user" | "assistant"; name: string; message: string; text: string }>;
 	mvuStatData?: Record<string, unknown>;
+	storage?: Map<string, string>;
 	onRpc?: (action: string, params: Record<string, unknown>, rpcOpts: Record<string, unknown>) => Promise<unknown>;
 }) {
-	const storage = new Map<string, string>();
+	const storage = opts?.storage ?? new Map<string, string>();
 	const rpcCalls: Array<{ action: string; params: Record<string, unknown>; opts: Record<string, unknown> }> = [];
 	const parentSharedGlobals: Record<string, unknown> = {};
 	const runtimeCtx = {
@@ -277,6 +278,34 @@ function createIframeSandbox(opts?: {
 	vm.runInContext(stripScriptTags(IFRAME_TAVERN_GLOBALS_SNIPPET), sandbox);
 	return { win: sandbox as Record<string, any>, rpcCalls, parentWin };
 }
+
+test("切卡或切同卡会话时，消息快照和聊天变量不串台", () => {
+	const storage = new Map<string, string>();
+	const first = createIframeSandbox({ iframeName: "TH-message--0--0_first", storage });
+	const parent = first.parentWin;
+	parent.__liyuanScopedVars = first.win.__liyuanScopedVars;
+	const originalContext = parent.__liyuanRuntimeContext as Record<string, unknown>;
+	first.win.replaceVariables({ stat_data: { 世界信息: { 当前地点: "魔王城" } } }, { type: "message", message_id: 0 });
+	first.win.replaceVariables({ localChoice: "first" }, { type: "chat" });
+	storage.set("liyuan.authorVars.chat", JSON.stringify({ legacyFromAnotherChat: true }));
+	for (const [sessionId, card] of [["session-other-card", "lily.png"], ["session-same-card", originalContext.card]]) {
+		parent.__liyuanRuntimeContext = { ...originalContext, sessionId, card };
+		parent.__liyuanVariables = { stat_data: { 世界: { 日期: "2025-09-01" } } };
+		const next = createIframeSandbox({ iframeName: "TH-message--0--0_next", parentWin: parent, storage }).win;
+		assert.equal(next.getChatMessages(0)[0].data.stat_data.世界.日期, "2025-09-01");
+		assert.equal(next.getChatMessages(0)[0].data.stat_data.世界信息, undefined);
+		assert.equal(next.SillyTavern.getContext().chat[0].variables[0].stat_data.世界.日期, "2025-09-01");
+		assert.equal(next.getVariables({ type: "message", message_id: 0 }).stat_data.世界信息, undefined);
+		assert.equal(next.getVariables({ type: "chat" }).localChoice, undefined);
+		assert.equal(next.getVariables({ type: "chat" }).legacyFromAnotherChat, undefined);
+		next.replaceVariables({ localChoice: String(sessionId) }, { type: "chat" });
+	}
+	parent.__liyuanRuntimeContext = originalContext;
+	parent.__liyuanVariables = { stat_data: { 世界信息: { 当前地点: "魔王城" } } };
+	const restored = createIframeSandbox({ iframeName: "TH-message--0--0_restored", parentWin: parent, storage }).win;
+	assert.equal(restored.getChatMessages(0)[0].data.stat_data.世界信息.当前地点, "魔王城");
+	assert.equal(restored.getVariables({ type: "chat" }).localChoice, "first");
+});
 
 test("刀2：帧身份（getIframeName / getScriptId / 消息帧真实 getCurrentMessageId）与 SillyTavern.getContext()", async () => {
 	const scriptFrame = createIframeSandbox({ iframeName: "TH-script--card--status_orb" });
