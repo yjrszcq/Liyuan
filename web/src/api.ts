@@ -366,6 +366,7 @@ export interface CardResponse {
 }
 
 export interface LoreEntryView {
+	entryId: string;
 	fingerprint: string;
 	comment: string;
 	keys: string[];
@@ -383,7 +384,8 @@ export interface LoreEntryView {
 
 /** 写回世界书源文件的条目补丁 */
 export interface LoreEntryPatchBody {
-	fingerprint: string;
+	entryId: string;
+	fingerprint?: string;
 	path?: string;
 	constant?: boolean;
 	order?: number;
