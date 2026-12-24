@@ -15,7 +15,7 @@ import {
 import { agentHistory } from "../src/stage/discussion.ts";
 import { STORY_CHECKPOINT_TYPE, StoryHistory, storyDirectory } from "../src/stage/story-history.ts";
 import { extractZipFile } from "../src/ziplite.ts";
-import { chatExportTurnsFromWire } from "../server/chat-export.ts";
+import { chatExportTurnsFromMessages, chatExportTurnsFromWire } from "../server/chat-export.ts";
 import { toWireHistory } from "../server/wire.ts";
 
 describe("novel-export & user manuscript checkpoint replay", () => {
@@ -98,6 +98,51 @@ describe("novel-export & user manuscript checkpoint replay", () => {
 			assert.ok(body.indexOf("开场白") < body.indexOf("你好"));
 			assert.ok(body.indexOf("你好") < body.indexOf("正文保留"));
 			assert.doesNotMatch(body, /独立思考不得导出|时间线思考|后台提示|后台回复不导出|仅思考，不导出/);
+		}
+	});
+
+	it("removes nested MVU status trees from export greetings and edited replies", () => {
+		const roots = {
+			stat_data: {
+				基础状态栏: { 环境: { 时段: "清晨" } },
+				人物状态栏: { HP: { 当前值: 100 } },
+			},
+		};
+		const greeting = `开场正文
+
+基础状态栏:
+  环境:
+    时段: 清晨
+人物状态栏:
+  HP:
+    当前值: 100`;
+		const messages = [
+			{ role: "custom", customType: "rp-greeting", content: [{ type: "text", text: greeting }] },
+			{ role: "assistant", content: [{ type: "text", text: `修订正文
+
+基础状态栏:
+  环境:
+    时段: 清晨` }] },
+			{ role: "user", content: [{ type: "text", text: `用户原文
+
+我提到的字样保留` }] },
+		];
+		assert.equal((messages[0]?.content as Array<{ text?: string }>)[0]?.text, greeting);
+		const turns = chatExportTurnsFromMessages(messages, { userName: "旅人", charName: "百合" }, "你", roots);
+		assert.deepEqual(turns, [
+			{ floor: 1, role: "assistant", speaker: "百合", text: "开场正文" },
+			{ floor: 2, role: "assistant", speaker: "百合", text: "修订正文" },
+			{ floor: 3, role: "user", speaker: "旅人", text: `用户原文
+
+我提到的字样保留` },
+		]);
+		for (const format of ["html", "txt", "md"] as const) {
+			const body = exportChatTranscript({ title: "对话", charName: "百合", userName: "旅人", turns, format, lang: "zh" }).data.toString("utf8");
+			assert.doesNotMatch(body, /基础状态栏|人物状态栏|当前值: 100|时段: 清晨/);
+			assert.match(body, /开场正文/);
+			assert.match(body, /修订正文/);
+			assert.match(body, /我提到的字样保留/);
+			assert.match(body, /用户原文/);
 		}
 	});
 
