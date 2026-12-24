@@ -116,7 +116,11 @@ export async function runScribeTurn(deps: ScribeRunDeps, input: ScribeRunInput):
 		}
 		result.state.panelData = next;
 	}
-	deps.appendStateEntry(result.state);
+	try {
+		deps.appendStateEntry(result.state);
+	} catch (err) {
+		return { kind: "failed", error: err instanceof Error ? err.message : String(err) };
+	}
 	if (deps.stateFile) {
 		try {
 			saveState(deps.stateFile, result.state);

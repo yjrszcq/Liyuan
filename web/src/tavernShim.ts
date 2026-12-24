@@ -1761,9 +1761,14 @@ try{
   if(typeof g.__liyuanAuthorVarsRead!=="function"){
     var AV_KEY=function(t,subId){
       var scope=String(t||"chat").toLowerCase();
-      if(scope==="script")return "liyuan.authorVars.script."+(subId||g.getScriptId()||"default");
+      var ctx=readRuntimeCtx()||{};
+      var identity=encodeURIComponent(JSON.stringify([ctx.sessionId||"",ctx.card||"",ctx.chatId||""]));
+      if(scope==="script")return "liyuan.authorVars.script."+identity+"."+(subId||g.getScriptId()||"default");
       if(scope==="extension")return "liyuan.authorVars.ext."+(subId||"default");
-      return "liyuan.authorVars."+(scope==="script"?"script":scope==="global"?"global":scope);
+      if(scope==="chat"||scope==="message")return "liyuan.authorVars."+scope+"."+identity;
+      if(scope==="character")return "liyuan.authorVars.character."+identity;
+      if(scope==="preset")return "liyuan.authorVars.preset."+identity;
+      return "liyuan.authorVars."+(scope==="global"?"global":scope);
     };
     g.__liyuanAuthorVarsRead=function(t,subId){
       var scope=String(t||"chat").toLowerCase();
@@ -1793,7 +1798,6 @@ try{
           var regInit=(g.__liyuanScriptRegistry&&g.__liyuanScriptRegistry[sid]&&g.__liyuanScriptRegistry[sid].data)?g.__liyuanScriptRegistry[sid].data:{};
           var sBase=deepClone(regInit);
           var rawS=g.localStorage&&g.localStorage.getItem(AV_KEY("script",sid));
-          if(!rawS)rawS=g.localStorage&&g.localStorage.getItem("liyuan.authorVars.script");
           if(rawS)baseMerge(sBase,JSON.parse(rawS));
           if(g.__liyuanScopedVars.script&&g.__liyuanScopedVars.script[sid])baseMerge(sBase,g.__liyuanScopedVars.script[sid]);
           return sBase;
@@ -1840,11 +1844,10 @@ try{
         }else if(scope==="script"){
           var sid=subId||g.getScriptId()||"default";
           g.__liyuanScopedVars.script[sid]=deepClone(next);
-          if(g.localStorage)g.localStorage.setItem("liyuan.authorVars.script",JSON.stringify(next));
         }else if(scope==="global"||scope==="preset"||scope==="character"){
           g.__liyuanScopedVars[scope]=deepClone(next);
         }
-        if(g.localStorage)g.localStorage.setItem(AV_KEY(scope,subId),JSON.stringify(next));
+        if(g.localStorage&&scope!=="message")g.localStorage.setItem(AV_KEY(scope,subId),JSON.stringify(next));
         if(g.Liyuan&&typeof g.Liyuan.call==="function"){
           try{
             var writeParams={scope:scope,mode:mode==="replace"?"replace":"merge",data:next};
@@ -1924,6 +1927,11 @@ try{
       if("liyuanRuntimeContext" in d){
         var c=d.liyuanRuntimeContext;
         if(c&&typeof c==="object"){
+          var previous=g.__liyuanRuntimeContext||{};
+          if(previous.sessionId!==c.sessionId||previous.card!==c.card||previous.chatId!==c.chatId){
+            var p=parentWin();
+            g.__liyuanScopedVars=p&&p.__liyuanScopedVars?p.__liyuanScopedVars:{chat:{},message:{},script:{},character:{},preset:{},global:{},extension:{}};
+          }
           g.__liyuanRuntimeContext=c;
           if(typeof g.__liyuanSyncPresetFromCtx==="function"){
             try{g.__liyuanSyncPresetFromCtx(c);}catch(eSync){}

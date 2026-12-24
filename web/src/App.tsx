@@ -1302,7 +1302,7 @@ export default function App() {
 	 * generation 同一算法（authorScriptSig，共用一份）。
 	 */
 	const syncAuthorScripts = useCallback(
-		async (manifest: Array<{ id: string; source: "preset" | "card"; len: number; hash?: string }> | undefined, enabled: boolean) => {
+		async (manifest: Array<{ id: string; source: "preset" | "card"; len: number; hash?: string }> | undefined, enabled: boolean, sessionId = sessionIdRef.current) => {
 			if (!enabled) {
 				authorSigRef.current = "";
 				setAuthorScripts([]);
@@ -1322,10 +1322,10 @@ export default function App() {
 				const r = await apiGet<{ enabled: boolean; scripts?: AuthorScript[] }>("/api/cardfront?scripts=1", {
 					bypassCache: true,
 				});
-				if (authorSigRef.current === sig) setAuthorScripts(r.enabled ? (r.scripts ?? []) : []);
+				if (authorSigRef.current === sig && sessionIdRef.current === sessionId) setAuthorScripts(r.enabled ? (r.scripts ?? []) : []);
 			} catch {
 				// 拉不到就当没有：球不出现，不影响正文与其它面板
-				if (authorSigRef.current === sig) authorSigRef.current = "";
+				if (authorSigRef.current === sig && sessionIdRef.current === sessionId) authorSigRef.current = "";
 			}
 		},
 		[],
@@ -1370,6 +1370,14 @@ export default function App() {
 		(frame: ServerFrame) => {
 			switch (frame.type) {
 				case "hello": {
+					const sessionChanged = sessionIdRef.current !== frame.sessionId;
+					if (sessionChanged) {
+						sessionIdRef.current = frame.sessionId;
+						runtimeFetchSeqRef.current++;
+						authorSigRef.current = "";
+						setAuthorScripts([]);
+						setLoadedScriptVars({});
+					}
 					syncLocaleFromConfig(frame.uiLanguage);
 					modeRef.current = frame.conversationMode ?? "roleplay";
 					setConversationMode(modeRef.current);
@@ -1380,7 +1388,7 @@ export default function App() {
 					setCharName(frame.charName);
 					setUserName(frame.userName);
 					// wire timeline → 本地 segments：持久化的时间线在刷新后仍按时序渲染
-					const sameSession = sessionIdRef.current === frame.sessionId;
+					const sameSession = !sessionChanged;
 					const keepComposerFocus = document.activeElement === inputRef.current;
 					setMessages(
 						frame.messages.map((m) => {
@@ -1429,8 +1437,7 @@ export default function App() {
 					clearStream();
 					resetSegs();
 					// 切到别的会话：清空会话内数据（同会话的命令后重放则保留）
-					if (sessionIdRef.current !== frame.sessionId) {
-						sessionIdRef.current = frame.sessionId;
+					if (sessionChanged) {
 						setWarnings([]);
 						setActiveChoice(null);
 						turnActsRef.current = [];
@@ -3459,7 +3466,7 @@ export default function App() {
 			  * 页面级作者脚本宿主：卡/预设声明的悬浮球等常驻 UI 在此起跑，产物挂到父页 body。
 			  * 帧自身零尺寸不可见，放在这里只为跟着 App 的生命周期走（换卡即换帧、卸载即收 DOM）。
 			  */}
-			<ScriptHost scripts={runtimePresetReady ? authorScripts : []} />
+			<ScriptHost key={sessionIdRef.current} scripts={runtimePresetReady ? authorScripts : []} />
 
 			<div className="toasts">
 				<UpdateToast

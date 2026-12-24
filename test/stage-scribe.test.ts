@@ -61,6 +61,21 @@ test("场记：patch 落账 + rp-state 快照落树 + 过程条", async () => {
 	assert.ok(deps.prompts[0].includes("云澜接过怀表"));
 });
 
+test("场记：快照持久化失败时返回失败且不报告已应用", async () => {
+	const deps = makeDeps(JSON.stringify({
+		patch: { location: "溪桥" },
+		mvu_patch: {},
+		panel_patch: {},
+	}));
+	deps.appendStateEntry = () => { throw new Error("disk full"); };
+
+	const r = await runScribeTurn(deps, baseInput);
+
+	assert.deepEqual(r, { kind: "failed", error: "disk full" });
+	assert.equal(deps.entries.length, 0);
+	assert.ok(!deps.activities.some((a) => a.startsWith("记账")));
+});
+
 test("场记：叶守卫——调用期间分支变了则整体丢弃（R9）", async () => {
 	let leaf = "leaf-1";
 	const deps = makeDeps(JSON.stringify({ patch: { time: "亥时" } }), {

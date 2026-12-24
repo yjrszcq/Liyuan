@@ -188,8 +188,13 @@ export function syncCardRuntimeContext(context: LiyuanRuntimeContextSnapshot): (
 	if (typeof window !== "undefined") {
 		const w = window as Window & {
 			__liyuanRuntimeContext?: LiyuanRuntimeContextSnapshot;
+			__liyuanScopedVars?: Record<string, Record<string, unknown>>;
+			__liyuanScopedVarStores?: Record<string, Record<string, Record<string, unknown>>>;
 			__liyuanOnRuntimeContextUpdated?: (ctx: LiyuanRuntimeContextSnapshot) => void;
 		};
+		const runtimeKey = JSON.stringify([context.sessionId, context.card ?? "", context.chatId ?? ""]);
+		const stores = (w.__liyuanScopedVarStores ??= {});
+		w.__liyuanScopedVars = stores[runtimeKey] ??= { chat: {}, message: {}, script: {}, character: {}, preset: {}, global: {}, extension: {} };
 		w.__liyuanRuntimeContext = context;
 		try {
 			w.__liyuanOnRuntimeContextUpdated?.(context);

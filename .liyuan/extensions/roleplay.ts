@@ -24,6 +24,7 @@ import { buildImportBlock, cleanChat, parseStChat, serializeForImportSummary } f
 import { findCommand } from "../../src/commands.ts";
 import { buildGreeting } from "../../src/greeting.ts";
 import { storyBranch } from "../../src/conversation-mode.ts";
+import { hasStateSnapshot, stateFromBranch, type BranchEntryLike } from "../../src/stage/assemble.ts";
 import { memorySearch } from "../../src/memory/index.ts";
 import { checkWriteGate } from "../../src/tools/gate.ts";
 import {
@@ -180,6 +181,7 @@ export default function roleplayExtension(pi: ExtensionAPI) {
 	let entries: LorebookEntry[] = [];
 	let state: WorldState = defaultState();
 	let stateFile = "";
+	let activeSessionManager: { getBranch: (fromId?: string) => unknown[] } | null = null;
 	// agent 自建面板（柱 2）：与 state 同一套「磁盘缓存 + 会话树快照」机制
 	let panels: PanelMap = {};
 	let panelsFile = "";
@@ -348,13 +350,10 @@ export default function roleplayExtension(pi: ExtensionAPI) {
 	/** 从当前剧情分支上最近的快照恢复账本；无快照返回 false */
 	const restoreStateFromBranch = (sm: { getBranch: (fromId?: string) => unknown[] }): boolean => {
 		try {
-			const branch = sm.getBranch() as Array<Record<string, unknown>>;
-			for (let i = branch.length - 1; i >= 0; i--) {
-				const e = branch[i];
-				if (e.type === "custom" && e.customType === "rp-state" && e.data && typeof e.data === "object") {
-					state = { ...defaultState(), ...(e.data as Partial<WorldState>) };
-					return true;
-				}
+			const branch = sm.getBranch() as BranchEntryLike[];
+			if (hasStateSnapshot(branch)) {
+				state = stateFromBranch(branch);
+				return true;
 			}
 		} catch {
 			// 树读取失败按无快照处理
@@ -402,7 +401,8 @@ export default function roleplayExtension(pi: ExtensionAPI) {
 			const disk = { ...defaultState(), ...loadState(stateFile) };
 			if (JSON.stringify(disk) !== JSON.stringify(state)) {
 				state = disk;
-				snapshotState();
+				const branch = activeSessionManager?.getBranch() as BranchEntryLike[] | undefined;
+				if (!branch || JSON.stringify(stateFromBranch(branch, () => defaultState())) !== JSON.stringify(disk)) snapshotState();
 			}
 		} catch {
 			// 保持内存
@@ -1005,10 +1005,14 @@ export default function roleplayExtension(pi: ExtensionAPI) {
 				}
 			}
 
+			activeSessionManager = ctx.sessionManager;
 			stateFile = chatDataPath(ctx.cwd, ctx.sessionManager.getSessionDir(), ctx.sessionManager.getSessionId(), "state");
 			state = loadState(stateFile);
-			// fork 出的新会话文件没有状态缓存：从复制过来的剧情分支快照恢复
-			if (JSON.stringify(state) === JSON.stringify(defaultState()) && restoreStateFromBranch(ctx.sessionManager)) {
+			// 当前分支快照优先于磁盘缓存；全树有快照但当前分支没有时，回到初始状态。
+			if (restoreStateFromBranch(ctx.sessionManager)) {
+				saveState(stateFile, state);
+			} else if (hasStateSnapshot(ctx.sessionManager.getEntries() as BranchEntryLike[])) {
+				state = defaultState();
 				saveState(stateFile, state);
 			}
 			// 面板同款装载：缓存缺失（fork/新拉起）时从剧情分支快照恢复

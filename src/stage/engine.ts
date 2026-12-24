@@ -2077,7 +2077,7 @@ export class StageEngine {
 			{
 				// 不传硬编码上限，优先遵循连接配置中模型条目的 maxTokens（未配则回落 8192），避免思考模型或长账本被 2048 截断
 				sideText: (sp, ut) => this.#sideText(model, sp, ut, auth, undefined, "scribe"),
-				appendStateEntry: (s) => sm.appendCustomEntry(STATE_ENTRY_TYPE, s),
+				appendStateEntry: (s) => sm.appendCustomEntryAndFlush(STATE_ENTRY_TYPE, s),
 				getLeafId: () => sm.getLeafId(),
 				stateFile: this.#deps.getStateFile?.(sm.getSessionId()),
 				onActivity: (d) => ev.onActivity?.(d),
@@ -2102,7 +2102,7 @@ export class StageEngine {
 		 */
 		if (declared.length && r.kind !== "applied") {
 			try {
-				sm.appendCustomEntry(STATE_ENTRY_TYPE, scribeState);
+				sm.appendCustomEntryAndFlush(STATE_ENTRY_TYPE, scribeState);
 				const f = this.#deps.getStateFile?.(sm.getSessionId());
 				if (f) saveState(f, scribeState);
 			} catch {
@@ -2676,10 +2676,9 @@ export class StageEngine {
 								return await this.#deps.applyStatePatch(patch);
 							}
 							const r = applyPatch(readCurrentState(), patch);
+							sm.appendCustomEntryAndFlush(STATE_ENTRY_TYPE, r.state);
 							const file = this.#deps.getStateFile?.(sm.getSessionId());
 							if (file) saveState(file, r.state);
-							sm.appendCustomEntry(STATE_ENTRY_TYPE, r.state);
-							sm.flush();
 							return r;
 						},
 					}

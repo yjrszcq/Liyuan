@@ -63,7 +63,7 @@ import { buildCardPreviewRequest, CardPreviewHub } from "./card-preview.ts";
 import { createBtwRunner, type BtwRunner } from "./btw.ts";
 import { DEFAULT_BTW_PERSONA, resolveBtwPersonaTemplates } from "../src/stage/btw.ts";
 import { ScreenshotHub } from "./screenshot.ts";
-import { stateFromBranch, SUMMARY_ENTRY_TYPE, type BranchEntryLike } from "../src/stage/assemble.ts";
+import { hasStateSnapshot, stateFromBranch, SUMMARY_ENTRY_TYPE, type BranchEntryLike } from "../src/stage/assemble.ts";
 import {
 	activePanels,
 	closePanel as closePanelInMap,
@@ -82,7 +82,7 @@ import {
 } from "../src/paths.ts";
 import { seedBashDenylist } from "../src/bash-denylist.ts";
 import { seedRelayRules } from "../src/relay-rules.ts";
-import { activeRosterSets, applyPatch, loadState, saveState, type RosterTableKey } from "../src/state.ts";
+import { activeRosterSets, applyPatch, defaultState, loadState, saveState, type RosterTableKey } from "../src/state.ts";
 import { DEFAULT_CONFIG, type RpConfig, type WorldState } from "../src/types.ts";
 import {
 	loadTtsConfig,
@@ -734,13 +734,12 @@ const currentState = (): WorldState => {
 	const raw = ((): WorldState => {
 		try {
 			const branch = session.sessionManager.getBranch() as BranchEntryLike[];
-			if (branch.some((e) => e.type === "custom" && e.customType === "rp-state")) {
-				return stateFromBranch(branch);
-			}
+			const entries = session.sessionManager.getEntries() as BranchEntryLike[];
+			return stateFromBranch(branch, () => hasStateSnapshot(entries) ? defaultState() : loadState(stateFileOf()));
 		} catch {
 			// 树不可读（极早期生命周期）→ 磁盘缓存
+			return loadState(stateFileOf());
 		}
-		return loadState(stateFileOf());
 	})();
 	return seedMvuIfNeeded(raw, cardBookForMvu(), names.userName, names.charName, cardScriptsForMvu()) as WorldState;
 };
@@ -762,8 +761,11 @@ const hasMvuTree = (): boolean => {
 	return owned;
 };
 
-// 场记记账落盘即推送（PLAN-PHASE3 §4：fs.watch 目录级监听，零扩展改动）
-const stateWatcher = makeDataWatcher("state", () => broadcast({ type: "state", state: currentState() }));
+// 仅当会话树已有状态快照时转发账本文件变化；首次状态写入由持久化成功后的显式路径广播。
+const stateWatcher = makeDataWatcher("state", () => {
+	const entries = session.sessionManager.getEntries() as BranchEntryLike[];
+	if (hasStateSnapshot(entries)) broadcast({ type: "state", state: currentState() });
+});
 
 // agent 自建面板（柱 2）：与 state 同款——扩展落盘后 fs.watch 监听并推送活跃面板全量
 // （panel_write/close 与 rewind 回退同一条路径）
@@ -1845,22 +1847,17 @@ const currentModelInfo = (): CurrentModelInfo | null => {
 	};
 };
 
-/** 统一世界状态写入通道（用户面板编辑、EJS 写回与旁路助手 world_state_update 共用）：以分支/磁盘/MVU 初始树权威态为底本，落盘 + 落会话树 + 立即广播 */
+/** 状态先写入当前分支并持久化；失败时不改缓存、运行时或前端状态。 */
 const applyHostStatePatch = (patch: Record<string, unknown>) => {
 	const file = stateFileOf();
 	const r = applyPatch(currentState(), patch);
+	const branch = session.sessionManager.getBranch() as BranchEntryLike[];
+	const latestOnBranch = stateFromBranch(branch, () => defaultState());
+	if (JSON.stringify(latestOnBranch) !== JSON.stringify(r.state)) {
+		session.sessionManager.appendCustomEntryAndFlush("rp-state", r.state);
+	}
 	saveState(file, r.state);
 	syncStoryStateFromDisk();
-	try {
-		const branch = session.sessionManager.getBranch() as BranchEntryLike[];
-		const latestOnBranch = stateFromBranch(branch);
-		if (JSON.stringify(latestOnBranch) !== JSON.stringify(r.state)) {
-			session.sessionManager.appendCustomEntry("rp-state", r.state);
-			session.sessionManager.flush();
-		}
-	} catch {
-		// 树不可写时磁盘已落盘，下拍会从盘恢复
-	}
 	broadcast({ type: "state", state: r.state });
 	return r;
 };
@@ -2275,17 +2272,12 @@ const restHost: RestHost = {
 	currentSessionFile: () => session.sessionFile,
 	syncDiskStateToRuntime() {
 		const state = loadState(stateFileOf());
-		syncStoryStateFromDisk();
-		try {
-			const branch = session.sessionManager.getBranch() as BranchEntryLike[];
-			const latestOnBranch = stateFromBranch(branch);
-			if (JSON.stringify(latestOnBranch) !== JSON.stringify(state)) {
-				session.sessionManager.appendCustomEntry("rp-state", state);
-				session.sessionManager.flush();
-			}
-		} catch {
-			// 树不可写时磁盘已更新
+		const branch = session.sessionManager.getBranch() as BranchEntryLike[];
+		const latestOnBranch = stateFromBranch(branch, () => defaultState());
+		if (JSON.stringify(latestOnBranch) !== JSON.stringify(state)) {
+			session.sessionManager.appendCustomEntryAndFlush("rp-state", state);
 		}
+		syncStoryStateFromDisk();
 		broadcast({ type: "state", state });
 	},
 	reloadPanelsFromDisk() {

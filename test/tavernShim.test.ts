@@ -275,7 +275,7 @@ function createIframeSandbox(opts?: {
 	vm.createContext(sandbox);
 	vm.runInContext(stripScriptTags(IFRAME_TAVERN_BRIDGE_SNIPPET), sandbox);
 	vm.runInContext(stripScriptTags(IFRAME_TAVERN_GLOBALS_SNIPPET), sandbox);
-	return { win: sandbox as Record<string, any>, rpcCalls, parentWin };
+	return { win: sandbox as Record<string, any>, rpcCalls, parentWin, storage };
 }
 
 test("刀2：帧身份（getIframeName / getScriptId / 消息帧真实 getCurrentMessageId）与 SillyTavern.getContext()", async () => {
@@ -308,6 +308,25 @@ test("刀2：帧身份（getIframeName / getScriptId / 消息帧真实 getCurren
 	const resolved = await msgFrame0.win.waitGlobalInitialized("CustomEngine", 200);
 	assert.deepEqual(resolved, { ready: true, version: 3 });
 	assert.equal(msgFrame0.win.CustomEngine.version, 3);
+});
+
+test("脚本变量 localStorage 按会话和角色卡隔离", () => {
+	const { win, storage } = createIframeSandbox();
+	win.__liyuanAuthorVarsWrite("chat", { marker: "first" }, "merge");
+	assert.equal(win.__liyuanAuthorVarsRead("chat").marker, "first");
+	win.__liyuanRuntimeContext = { ...win.__liyuanRuntimeContext, sessionId: "sess-02", card: "other.png" };
+	win.__liyuanScopedVars = { chat: {}, message: {}, script: {}, character: {}, preset: {}, global: {}, extension: {} };
+	assert.equal(win.__liyuanAuthorVarsRead("chat").marker, undefined);
+	win.__liyuanAuthorVarsWrite("chat", { marker: "second" }, "merge");
+	assert.equal(win.__liyuanAuthorVarsRead("chat").marker, "second");
+	assert.equal([...storage.keys()].filter((key) => key.startsWith("liyuan.authorVars.chat.")).length, 2);
+
+	win.__liyuanAuthorVarsWrite("message", { marker: "message" }, "merge", "0");
+	win.__liyuanAuthorVarsWrite("script", { marker: "script" }, "merge", "status");
+	const keys = [...storage.keys()];
+	assert.equal(keys.some((key) => key.startsWith("liyuan.authorVars.message.")), false, "消息变量不写无读取方的 localStorage");
+	assert.equal(keys.some((key) => key === "liyuan.authorVars.script"), false, "脚本变量不写无会话归属的旧键");
+	assert.equal(keys.some((key) => key.startsWith("liyuan.authorVars.script.") && key !== "liyuan.authorVars.script"), true, "脚本变量写入会话隔离键");
 });
 
 test("刀3：变量系统全7类作用域、深合并、同步/异步 updateVariablesWith 与 deleteVariable", async () => {

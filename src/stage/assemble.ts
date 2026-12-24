@@ -247,16 +247,23 @@ export function rebuildHistory(
 	return { history, lastUserText, lastNarrativeText, ...(active ? { summary: active.summary } : {}) };
 }
 
-/** 世界状态 = f(分支)：最近一条 rp-state 快照；无快照 = 初始状态（R4 读侧） */
-export function stateFromBranch(branch: BranchEntryLike[]): WorldState {
+/** 当前分支是否有状态快照。传入整棵树时可区分首次状态与分支回退。 */
+export function hasStateSnapshot(entries: BranchEntryLike[]): boolean {
+	return entries.some((entry) => entry.type === "custom" && entry.customType === "rp-state");
+}
+
+/** 世界状态 = f(分支)：最近一条 rp-state 快照；无快照时由调用方决定缓存回退（R4 读侧） */
+export function stateFromBranch(branch: BranchEntryLike[], fallback: () => WorldState = defaultState): WorldState {
 	branch = storyBranch(branch);
 	for (let i = branch.length - 1; i >= 0; i--) {
 		const e = branch[i];
 		if (e.type === "custom" && e.customType === "rp-state" && e.data && typeof e.data === "object") {
-			return { ...defaultState(), ...(e.data as Partial<WorldState>) };
+			const state = { ...(e.data as Record<string, unknown>) };
+			delete state.__scribeBeatId;
+			return { ...defaultState(), ...(state as Partial<WorldState>) };
 		}
 	}
-	return defaultState();
+	return fallback();
 }
 
 // ---------------- system prompt（字节稳定） ----------------

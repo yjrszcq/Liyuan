@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { type CustomEntry, SessionManager } from "../../src/core/session-manager.ts";
 
 describe("SessionManager.saveCustomEntry", () => {
@@ -51,5 +51,17 @@ describe("SessionManager.saveCustomEntry", () => {
 		// buildSessionContext should work (custom entries skipped in messages)
 		const ctx = session.buildSessionContext();
 		expect(ctx.messages).toHaveLength(2); // only message entries
+	});
+
+	it("appendCustomEntryAndFlush rolls back the branch and indexes when flush fails", () => {
+		const session = SessionManager.inMemory();
+		const before = session.appendCustomEntry("before", { ok: true });
+		const flush = vi.spyOn(session, "flush").mockImplementation(() => { throw new Error("disk full"); });
+
+		expect(() => session.appendCustomEntryAndFlush("rp-state", { scene: "uncommitted" })).toThrow("disk full");
+		expect(session.getEntries().map((entry) => entry.id)).toEqual([before]);
+		expect(session.getLeafEntry()?.id).toBe(before);
+		expect(session.getEntries().some((entry) => entry.type === "custom" && entry.customType === "rp-state")).toBe(false);
+		flush.mockRestore();
 	});
 });
