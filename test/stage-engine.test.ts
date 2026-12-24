@@ -1702,6 +1702,7 @@ test("pi：半截报错自动重试从断点继续（保留已生成前半截、
 				seenContexts.push(ctx);
 				return fauxAssistantMessage("她推窗望向山道。");
 			},
+			fauxScribeEmpty(),
 		] as never);
 
 		await engine.performTurn("推窗。");
@@ -1957,8 +1958,9 @@ test("引擎：rescribeNow 手动补跑场记可刷新最新拍状态，无历�
 		await engine.performTurn("我推开大门走进去。");
 		assert.equal(stateFromBranch(sm.getBranch() as never).location, "", "首轮截断时状态未更新");
 
-		const refreshed = await engine.rescribeNow();
+		const refreshed = await engine.retryPendingScribes();
 		assert.equal(refreshed.kind, "applied");
+		assert.equal(refreshed.pendingCount, 0);
 		assert.equal(stateFromBranch(sm.getBranch() as never).location, "铁王座大厅");
 		assert.equal(stateFromBranch(sm.getBranch() as never).time, "第一夜");
 	} finally {
@@ -2165,6 +2167,164 @@ test("扮演模式只读文件能力：可直接 read .liyuan-uploads 附件与�
 		await engine.performTurn("看看这封信 @cards/云澜/AGENTS.md\n（附件：.liyuan-uploads/clue.txt）");
 		assert.ok(readUploadResult.includes("密信内容：三更时分城南集合"), `扮演模式应能读取 .liyuan-uploads 文件，实际：${readUploadResult}`);
 		assert.ok(readCardResult.includes("暗河之约"), `扮演模式应能读取 @cards/云澜/AGENTS.md，实际：${readCardResult}`);
+	} finally {
+		reg.unregister();
+		rmSync(cwd, { recursive: true, force: true });
+	}
+});
+
+test("场记待补：自动失败后重试写入状态并清除待办", async () => {
+	const { cwd, sm } = makeStage();
+	const reg = registerFauxProvider({ models: [{ id: "faux-rp" }] });
+	try {
+		reg.setResponses([
+			fauxAssistantMessage("众人走进铁王座大厅。"),
+			fauxAssistantMessage('{"patch":{"location":'),
+			fauxAssistantMessage('{"patch":{"location":"铁王座大厅"}}'),
+		] as never);
+		const engine = await makePiEngine(piDeps(cwd, sm, reg.getModel("faux-rp")));
+		await engine.performTurn("我推开大厅的门。");
+		assert.equal(engine.pendingScribeCount(), 1);
+
+		const retried = await engine.retryPendingScribes();
+		assert.equal(retried.kind, "applied");
+		assert.equal(engine.pendingScribeCount(), 0);
+		assert.equal(stateFromBranch(sm.getBranch() as never).location, "铁王座大厅");
+	} finally {
+		reg.unregister();
+		rmSync(cwd, { recursive: true, force: true });
+	}
+});
+
+test("场记待补：切换到另一分支后不恢复旧分支待办", async () => {
+	const { cwd, sm } = makeStage();
+	const reg = registerFauxProvider({ models: [{ id: "faux-rp" }] });
+	try {
+		reg.setResponses([
+			fauxAssistantMessage("第一拍，众人还在门外。"),
+			fauxScribeEmpty(),
+			fauxAssistantMessage("第二拍，众人走进铁王座大厅。"),
+			fauxAssistantMessage('{"patch":{"location":'),
+			fauxAssistantMessage('{"patch":{"location":"铁王座大厅"}}'),
+		] as never);
+		const engine = await makePiEngine(piDeps(cwd, sm, reg.getModel("faux-rp")));
+		await engine.performTurn("第一拍，我还在门外。");
+		const initialLeaf = sm.getLeafId();
+		assert.ok(initialLeaf);
+		await engine.performTurn("第二拍，我推开大厅的门。");
+		assert.equal(engine.pendingScribeCount(), 1);
+
+		sm.branch(initialLeaf);
+		assert.equal(engine.pendingScribeCount(), 0);
+		assert.equal((await engine.retryPendingScribes()).kind, "skipped");
+		assert.equal(reg.getPendingResponseCount(), 1, "切到无待办分支后不应调用旧分支的场记模型响应");
+	} finally {
+		reg.unregister();
+		rmSync(cwd, { recursive: true, force: true });
+	}
+});
+
+test("场记待补：下一拍前先恢复；恢复失败时不落入新的用户输入", async () => {
+	const { cwd, sm } = makeStage();
+	const reg = registerFauxProvider({ models: [{ id: "faux-rp" }] });
+	try {
+		reg.setResponses([
+			fauxAssistantMessage("众人走进铁王座大厅。"),
+			fauxAssistantMessage('{"patch":{"location":'),
+			fauxAssistantMessage('{"patch":{"location":"铁王座大厅"}}'),
+			fauxAssistantMessage("她抬手示意众人落座。"),
+			fauxScribeEmpty(),
+		] as never);
+		const engine = await makePiEngine(piDeps(cwd, sm, reg.getModel("faux-rp")));
+		await engine.performTurn("第一拍，我推开大厅的门。");
+		const result = await engine.performTurn("第二拍，我走向长桌。");
+		assert.equal(result.error, undefined);
+		assert.equal(engine.pendingScribeCount(), 0);
+		assert.equal(stateFromBranch(sm.getBranch() as never).location, "铁王座大厅");
+		const users = (sm.getBranch() as Array<{ type?: string; message?: { role?: string } }>).filter((entry) => entry.type === "message" && entry.message?.role === "user");
+		assert.equal(users.length, 2);
+	} finally {
+		reg.unregister();
+		rmSync(cwd, { recursive: true, force: true });
+	}
+});
+
+test("场记待补：恢复失败时不先写入新剧情", async () => {
+	const { cwd, sm } = makeStage();
+	const reg = registerFauxProvider({ models: [{ id: "faux-rp" }] });
+	try {
+		reg.setResponses([
+			fauxAssistantMessage("众人走进铁王座大厅。"),
+			fauxAssistantMessage('{"patch":{"location":'),
+			fauxAssistantMessage("坏掉的状态回复"),
+		] as never);
+		const engine = await makePiEngine(piDeps(cwd, sm, reg.getModel("faux-rp")));
+		await engine.performTurn("第一拍，我推开大厅的门。");
+		const failed = await engine.performTurn("这条输入必须等状态恢复后再落树。");
+		assert.ok(failed.error);
+		assert.equal(engine.pendingScribeCount(), 1);
+		const users = (sm.getBranch() as Array<{ type?: string; message?: { role?: string; content?: unknown } }>).filter((entry) => entry.type === "message" && entry.message?.role === "user");
+		assert.equal(users.length, 1);
+	} finally {
+		reg.unregister();
+		rmSync(cwd, { recursive: true, force: true });
+	}
+});
+
+test("手动状态对账：拒绝覆盖分析期间的用户账本修改", async () => {
+	const { cwd, sm } = makeStage();
+	const reg = registerFauxProvider({ models: [{ id: "faux-rp" }] });
+	try {
+		const userEdit = { ...stateFromBranch(sm.getBranch() as never), location: "用户刚刚修改" };
+		reg.setResponses([
+			fauxAssistantMessage("众人走进铁王座大厅。"),
+			fauxScribeEmpty(),
+			() => {
+				sm.appendCustomEntryAndFlush("rp-state", userEdit);
+				return fauxAssistantMessage('{"patch":{"location":"模型建议地点"}}');
+			},
+		] as never);
+		const engine = await makePiEngine(piDeps(cwd, sm, reg.getModel("faux-rp")));
+		await engine.performTurn("我推开大厅的门。");
+		const refreshed = await engine.refreshState();
+		assert.equal(refreshed.kind, "stale");
+		assert.equal(stateFromBranch(sm.getBranch() as never).location, "用户刚刚修改");
+	} finally {
+		reg.unregister();
+		rmSync(cwd, { recursive: true, force: true });
+	}
+});
+
+test("手动状态对账：空变化不追加账本快照", async () => {
+	const { cwd, sm } = makeStage();
+	const reg = registerFauxProvider({ models: [{ id: "faux-rp" }] });
+	try {
+		reg.setResponses([
+			fauxAssistantMessage("众人走进铁王座大厅。"),
+			fauxAssistantMessage('{"patch":{"location":"铁王座大厅"}}'),
+			fauxAssistantMessage('{"patch":{"location":"铁王座大厅"}}'),
+		]);
+		const engine = await makePiEngine(piDeps(cwd, sm, reg.getModel("faux-rp")));
+		await engine.performTurn("我推开大厅的门。");
+		const snapshotsBefore = (sm.getBranch() as Array<{ customType?: string }>).filter((entry) => entry.customType === "rp-state").length;
+		const refreshed = await engine.refreshState();
+		assert.equal(refreshed.kind, "skipped");
+		assert.equal((sm.getBranch() as Array<{ customType?: string }>).filter((entry) => entry.customType === "rp-state").length, snapshotsBefore);
+	} finally {
+		reg.unregister();
+		rmSync(cwd, { recursive: true, force: true });
+	}
+});
+
+test("场记待补：空补丁也为剧情拍写入完成标记", async () => {
+	const { cwd, sm } = makeStage();
+	const reg = registerFauxProvider({ models: [{ id: "faux-rp" }] });
+	try {
+		reg.setResponses(directBeat("众人相互致意。") as never);
+		const engine = await makePiEngine(piDeps(cwd, sm, reg.getModel("faux-rp")));
+		await engine.performTurn("我向众人行礼。");
+		assert.equal(engine.pendingScribeCount(), 0);
+		assert.ok((sm.getBranch() as Array<{ customType?: string }>).some((entry) => entry.customType === "rp-scribe-complete"));
 	} finally {
 		reg.unregister();
 		rmSync(cwd, { recursive: true, force: true });

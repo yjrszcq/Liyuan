@@ -57,6 +57,7 @@ import { ScriptApiService, type ScriptMessageItem, type ScriptTargetDescriptor }
 import { buildGreeting } from "../src/greeting.ts";
 import { StageEngine, type AssistantMsgLike, type StageModelLike, type StageStreamFn } from "../src/stage/engine.ts";
 import { wrapSideRelayStreamFn } from "../src/stage/provider-relay-stream.ts";
+import { createSideTextOnce } from "./side-text.ts";
 import { displayConversationBranch, storyBranch, messageMode } from "../src/conversation-mode.ts";
 import { cardProjectOperation, previewCardProject } from "../src/card-authoring.ts";
 import { buildCardPreviewRequest, CardPreviewHub } from "./card-preview.ts";
@@ -1032,6 +1033,7 @@ const helloFrame = (): ServerFrame => {
 		panels: currentPanels(),
 		workspace: workspace ? workspaceView(workspace) : undefined,
 		streaming: stage?.isStreaming ?? false,
+		pendingScribes: stage?.pendingScribeCount() ?? 0,
 		conversationMode: stage?.mode ?? "roleplay",
 		turnMode: stage?.turnMode,
 		...(stage?.mode === "agent" ? { story: storyOutline() } : {}),
@@ -1582,36 +1584,7 @@ const sideStreamWithRelay = wrapSideRelayStreamFn(
 	{ getPolicy: () => loadConfig(cwd).relayPolicy },
 );
 
-const sideTextOnce = async (
-	model: StageModelLike | undefined,
-	systemPrompt: string,
-	userText: string,
-	opts?: { maxTokens?: number; reasoning?: string; signal?: AbortSignal },
-): Promise<string | { error: string }> => {
-	if (!model) return { error: t("无可用模型") };
-	const modelMax = typeof model.maxTokens === "number" && model.maxTokens > 0 ? Math.floor(model.maxTokens) : undefined;
-	try {
-		const s = sideStreamWithRelay(
-			model,
-			{ systemPrompt, messages: [{ role: "user", content: [{ type: "text", text: userText }], timestamp: Date.now() }] },
-			{ maxTokens: opts?.maxTokens ?? modelMax ?? 8192, reasoning: (opts?.reasoning ?? "off") as never, signal: opts?.signal },
-		);
-		let final: AssistantMsgLike | null = null;
-		for await (const e of s) {
-			if (e.type === "done") final = e.message ?? null;
-			else if (e.type === "error") return { error: e.error?.errorMessage || `stopReason=${e.error?.stopReason ?? "?"}` };
-		}
-		if (!final) return { error: t("流未产出最终消息") };
-		const text = final.content
-			.filter((c) => c.type === "text")
-			.map((c) => c.text ?? "")
-			.join("")
-			.trim();
-		return text || { error: t("最终消息无文本") };
-	} catch (err) {
-		return { error: err instanceof Error ? err.message : String(err) };
-	}
-};
+const sideTextOnce = createSideTextOnce(sideStreamWithRelay);
 
 /**
  * 跨会话记忆同步（第二步）：当前会话落在 cards/ 的某个子项目里才发生——内容变了的
@@ -2110,8 +2083,14 @@ const restHost: RestHost = {
 		const r = applyHostStatePatch(patch);
 		return { applied: r.applied, warnings: r.warnings };
 	},
-	async refreshState() {
-		return await hostRescribe({ silentToast: true });
+	async refreshState(requestId) {
+		return await hostRescribe({ silentToast: true, requestId });
+	},
+	pendingScribes: () => stage.pendingScribeCount(),
+	async retryPendingScribes() {
+		const result = await stage.retryPendingScribes();
+		if (result.kind === "applied") broadcast({ type: "state", state: currentState() });
+		return result;
 	},
 	// ---- agent 模式：稿子（正文/ 文件）与快照仓 ----
 	storyView() {
@@ -3254,6 +3233,7 @@ stage = new StageEngine({
 			cli?.out(`[compaction] ${e.detail}`);
 			broadcast({ type: "compaction", state: e.state, kind: e.kind, detail: e.detail, ...(e.ok !== undefined ? { ok: e.ok } : {}) });
 		},
+		onPendingScribes: (count) => broadcast({ type: "scribe_pending", count }),
 		onTurnEnd: (info) => {
 			cli?.out(`[end] mode=${info.mode ?? "?"}${info.aborted ? " aborted" : ""}${info.error ? ` error=${info.error}` : ""}`);
 			broadcast({ type: "agent", state: "end" });
@@ -3740,40 +3720,33 @@ const scriptApi = new ScriptApiService({
 /**
  * 手动补跑场记（/scribe 与 POST /api/state/refresh 共用）：基于当前分支最新一拍或最新一章刷新世界状态。
  */
-const hostRescribe = async (opts?: { silentToast?: boolean }): Promise<{ kind: string; applied?: string[]; reason?: string; error?: string }> => {
-	const r = await stage.rescribeNow();
+const hostRescribe = async (opts?: { silentToast?: boolean; requestId?: string }): Promise<{ kind: string; applied?: string[]; reason?: string; error?: string; message?: string }> => {
+	if (stage.mode === "agent") {
+		const result = await stage.rescribeNow();
+		if (result.kind === "applied") {
+			broadcast({ type: "state", state: result.state });
+			return { kind: "applied", applied: result.applied };
+		}
+		if (result.kind === "failed") return { kind: "failed", error: result.error };
+		return { kind: result.kind, reason: result.reason };
+	}
+	let r: Awaited<ReturnType<typeof stage.refreshState>>;
+	try {
+		r = await stage.refreshState((stageName) => broadcast({ type: "state_refresh", stage: stageName, ...(opts?.requestId ? { requestId: opts.requestId } : {}) }));
+	} finally {
+		broadcast({ type: "state_refresh", stage: "end", ...(opts?.requestId ? { requestId: opts.requestId } : {}) });
+	}
 	if (r.kind === "applied") {
-		broadcast({ type: "state", state: r.state });
-		if (!opts?.silentToast) {
-			broadcast({ type: "notify", level: "info", text: t("状态栏已更新（{n} 项变更）", { n: r.applied.length }) });
-		}
-		return { kind: "applied", applied: r.applied };
+		broadcast({ type: "state", state: currentState() });
+		if (!opts?.silentToast) broadcast({ type: "notify", level: "info", text: t("状态栏已更新（{n} 项变更）", { n: r.applied?.length ?? 0 }) });
+		return { ...r };
 	}
-	if (r.kind === "failed") {
-		if (!opts?.silentToast) {
-			broadcast({ type: "notify", level: "error", text: t("状态更新失败：{error}", { error: r.error }) });
-		}
-		return { kind: "failed", error: r.error };
+	if (r.kind === "failed" || r.kind === "stale") {
+		if (!opts?.silentToast) broadcast({ type: "notify", level: r.kind === "stale" ? "warning" : "error", text: r.message ?? t("状态更新失败") });
+		return { kind: r.kind, error: r.message };
 	}
-	if (r.kind === "stale") {
-		if (!opts?.silentToast) {
-			broadcast({ type: "notify", level: "warning", text: t("状态更新已丢弃（期间切换了分支）") });
-		}
-		return { kind: "stale" };
-	}
-	if (!opts?.silentToast) {
-		broadcast({
-			type: "notify",
-			level: "info",
-			text:
-				r.reason === "busy"
-					? t("正在演出中，稍后再更新状态")
-					: r.reason === "empty-patch"
-						? t("当前状态已是最新，无需更新")
-						: t("尚无可供分析的正文"),
-		});
-	}
-	return { kind: "skipped", reason: r.reason };
+	if (!opts?.silentToast && r.message) broadcast({ type: "notify", level: "info", text: r.message });
+	return { kind: "skipped", reason: r.message === t("状态已与当前剧情一致。") ? "unchanged" : "no-text", message: r.message };
 };
 
 /**

@@ -302,6 +302,7 @@ export type ServerFrame =
 			messages: WireMsg[];
 			workspace?: DraftView;
 			streaming?: boolean;
+			pendingScribes?: number;
 			state: WorldState | null;
 			stats: WireStats | null;
 			/** agent 自建面板（柱 2）：当前活跃面板全量（页签序） */
@@ -345,6 +346,8 @@ export type ServerFrame =
 	| { type: "agent"; state: "start" | "end" }
 	| { type: "activity"; activity: WireActivity }
 	| { type: "state"; state: WorldState }
+	| { type: "scribe_pending"; count: number }
+	| { type: "state_refresh"; stage: "prepare" | "analyze" | "write" | "end"; requestId?: string }
 	/** agent 自建面板变化（panel_write/close 落盘、rewind 回退）：活跃面板全量推送（同 state 的 fs.watch 机制） */
 	| { type: "panels"; panels: RpPanel[] }
 	| { type: "stats"; stats: WireStats }

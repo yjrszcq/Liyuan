@@ -355,6 +355,9 @@ export default function App() {
 	const [toolNote, setToolNote] = useState<string | null>(null);
 	/** 压缩进行中（引擎 compaction 帧驱动）：常驻到结束，含开始时刻做计时 */
 	const [compacting, setCompacting] = useState<{ detail: string; since: number } | null>(null);
+	const [pendingScribes, setPendingScribes] = useState(0);
+	const [stateRefreshStage, setStateRefreshStage] = useState<"prepare" | "analyze" | "write" | null>(null);
+	const stateRefreshRequestIdRef = useRef<string | null>(null);
 	/** 本轮过程步骤（实时清单渲染用；与 turnActsRef 同内容） */
 	const [liveActs, setLiveActs] = useState<WireActivity[]>([]);
 	const [toasts, setToasts] = useState<Toast[]>([]);
@@ -1450,6 +1453,8 @@ export default function App() {
 						setDraftWorkspace(frame.workspace);
 						setDraftHistory(undefined);
 						setBusy(frame.streaming === true);
+					setPendingScribes(frame.pendingScribes ?? 0);
+					setStateRefreshStage(null);
 						if (frame.btw) {
 							setBtwProfile((prev) => ({
 								name: frame.btw!.name || t("助手"),
@@ -1664,6 +1669,15 @@ export default function App() {
 					break;
 				case "state":
 					setWorldState(frame.state);
+					break;
+				case "scribe_pending":
+					setPendingScribes(frame.count);
+					break;
+				case "state_refresh":
+					if (frame.requestId && frame.requestId === stateRefreshRequestIdRef.current) {
+						setStateRefreshStage(frame.stage === "end" ? null : frame.stage);
+						if (frame.stage === "end") stateRefreshRequestIdRef.current = null;
+					}
 					break;
 				case "panels": {
 					// agent 自建面板（柱 2）：新面板自动以可拖动悬浮窗打开（agent 持有前端，建了就给用户看）；
@@ -2682,7 +2696,10 @@ export default function App() {
 			case "roster":
 				return <RosterPanel state={worldState} toast={pushToast} />;
 			case "status":
-				return <StatusPanel state={worldState} toast={pushToast} />;
+				return <StatusPanel state={worldState} pendingScribes={pendingScribes} refreshStage={stateRefreshStage} onRefreshRequest={(requestId) => {
+					stateRefreshRequestIdRef.current = requestId;
+					if (!requestId) setStateRefreshStage(null);
+				}} toast={pushToast} />;
 			case "uploads":
 				return (
 					<UploadsPanel

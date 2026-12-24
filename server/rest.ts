@@ -346,8 +346,12 @@ export interface RestHost {
 	searchSessions(q: string): Promise<SessionSearchHit[]>;
 	/** 世界状态用户主权编辑（applyPatch 语义，落盘+ await statesync） */
 	applyStatePatch(patch: Record<string, unknown>): Promise<{ applied: string[]; warnings: string[] }>;
-	/** 手动触发一轮场记刷新状态栏与世界状态 */
-	refreshState(): Promise<{ kind: string; applied?: string[]; reason?: string; error?: string }>;
+	/** 按当前扮演分支近期剧情对账 */
+	refreshState(requestId?: string): Promise<{ kind: string; applied?: string[]; reason?: string; error?: string; message?: string }>;
+	/** 查询当前分支待补场记数量 */
+	pendingScribes(): number;
+	/** 重试当前分支的待补场记 */
+	retryPendingScribes(): Promise<{ kind: string; message?: string; pendingCount: number }>;
 	notify(level: "info" | "warning" | "error", text: string): void;
 	/** 世界线时间线视图（会话树 rp-save + 旁路 meta） */
 	worldlineView(): import("../src/worldline.ts").WorldlineView;
@@ -3952,7 +3956,18 @@ async function routeApiRequest(req: IncomingMessage, res: ServerResponse, host: 
 			}
 			case "POST /api/state/refresh": {
 				if (refuseWhileStreaming()) return true;
-				const r = await host.refreshState();
+				const body = JSON.parse(await readBody(req)) as { requestId?: string };
+				const r = await host.refreshState(body.requestId);
+				sendJson(res, 200, r);
+				return true;
+			}
+			case "GET /api/state/pending-scribes": {
+				sendJson(res, 200, { count: host.pendingScribes() });
+				return true;
+			}
+			case "POST /api/state/retry-scribes": {
+				if (refuseWhileStreaming()) return true;
+				const r = await host.retryPendingScribes();
 				sendJson(res, 200, r);
 				return true;
 			}

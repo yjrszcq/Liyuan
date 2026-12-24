@@ -16,7 +16,7 @@ import { DraftStore, draftDirectory, listDrafts } from "./draft-store.ts";
 import { applyDraftRevisions, DRAFT_REVISION_TYPE } from "./draft-projection.ts";
 import { PreviousDraftEditor } from "./previous-draft.ts";
 import { projectToolContext } from "./context.ts";
-import { authoringHistory, authoringRequestIds, contextText, conversationMode, CONVERSATION_PROCESS_TYPE, type ConversationMode, type ContextMessage } from "../conversation-mode.ts";
+import { authoringHistory, authoringRequestIds, contextText, conversationMode, storyBranch, CONVERSATION_PROCESS_TYPE, type ConversationMode, type ContextMessage } from "../conversation-mode.ts";
 import { authoringTools, runAuthoringTool, AUTHORING_NATIVE_TOOLS } from "./authoring.ts";
 import { AGENT_ASK_TOOL, AGENT_SCREENSHOT_TOOL, agentSystemPrompt, buildAgentStateBlock } from "./agent.ts";
 import { btwSystemPrompt, buildBtwCardBrief, buildBtwStageBlock } from "./btw.ts";
@@ -43,6 +43,7 @@ import {
 	applyHistoryInjections,
 	buildStageInjection,
 	buildStageSystemPrompt,
+	completedStoryBeats,
 	formatLoreIndex,
 	rebuildHistory,
 	stateFromBranch,
@@ -63,6 +64,7 @@ import {
 	MANUAL_MIN_COMPACT_CHARS,
 	historyTokens,
 	runCompaction,
+	serializeForSummary,
 	SUMMARY_ENTRY_TYPE,
 	type CompactOutcome,
 	type RpSummaryData,
@@ -215,6 +217,7 @@ interface StageEvents {
 	onTurnEnd?: (info: StageTurnEndInfo) => void;
 	/** 面向用户的告警（宏降级等）；每种只发一次 */
 	onNotify?: (level: "info" | "warning" | "error", text: string) => void;
+	onPendingScribes?: (count: number) => void;
 	/** 过程条短句（验收/修订进度；kind:"note" 形态，无需工具名） */
 	onActivity?: (detail: string) => void;
 	/**
@@ -627,9 +630,30 @@ export const mergeFinalText = (draft: string, text: string): string => {
 	return dedupeIdenticalBlocks([d, tailPart].filter(Boolean).join("\n\n"));
 };
 
+interface PendingScribe {
+	beatId: string;
+	userText: string;
+	assistantText: string;
+}
+
+const completedScribeBeatIdsFromBranch = (branch: BranchEntryLike[]): Set<string> =>
+	new Set(branch
+		.filter((entry) => entry.type === "custom" && (entry.customType === STATE_ENTRY_TYPE || entry.customType === "rp-scribe-complete"))
+		.map((entry) => entry.customType === STATE_ENTRY_TYPE
+			? (entry.data as { __scribeBeatId?: unknown } | undefined)?.__scribeBeatId
+			: (entry.data as { beatId?: unknown } | undefined)?.beatId)
+		.filter((id): id is string => typeof id === "string"));
+
+const pendingScribesFromBranch = (branch: BranchEntryLike[], completed = completedScribeBeatIdsFromBranch(branch)): PendingScribe[] =>
+	branch
+		.filter((entry) => entry.type === "custom" && entry.customType === "rp-scribe-pending" && entry.data && typeof entry.data === "object")
+		.map((entry) => entry.data as { beatId?: unknown; userText?: unknown; assistantText?: unknown })
+		.filter((data): data is PendingScribe => typeof data.beatId === "string" && typeof data.userText === "string" && typeof data.assistantText === "string" && !completed.has(data.beatId));
+
 export class StageEngine {
 	#deps: StageEngineDeps;
 	#busy = false;
+	#refreshing = false;
 	#queue: Array<{ text: string; note?: string; onDone?: (info: StageTurnEndInfo) => void }> = [];
 	#abort: AbortController | null = null;
 	#warnedProtocolDrop = "";
@@ -786,7 +810,12 @@ export class StageEngine {
 	}
 
 	get isStreaming(): boolean {
-		return this.#busy;
+		return this.#busy || this.#refreshing;
+	}
+
+	pendingScribeCount(): number {
+		const branch = storyBranch(applyDraftRevisions(this.#deps.getSession().sessionManager.getBranch() as BranchEntryLike[]) as BranchEntryLike[]);
+		return pendingScribesFromBranch(branch).length;
 	}
 
 	/**
@@ -794,7 +823,7 @@ export class StageEngine {
 	 * directorNote＝导演备注（PLAN-DIRECTOR-NOTE）：戏外当拍指示，只进本拍装配、不落树，用完即焚。
 	 */
 	async performTurn(userText: string, directorNote?: string): Promise<StageTurnEndInfo> {
-		if (this.#busy) {
+		if (this.#busy || this.#refreshing) {
 			this.#queue.push({ text: userText, ...(directorNote ? { note: directorNote } : {}) });
 			return { aborted: false };
 		}
@@ -805,7 +834,7 @@ export class StageEngine {
 
 	/** 供脚本接口使用：即使忙时排队，也等待该拍真正执行完毕并返回其 StageTurnEndInfo */
 	async performTurnAndWait(userText: string, directorNote?: string): Promise<{ queued: boolean; info: StageTurnEndInfo }> {
-		if (this.#busy) {
+		if (this.#busy || this.#refreshing) {
 			return await new Promise<{ queued: boolean; info: StageTurnEndInfo }>((resolve) => {
 				this.#queue.push({
 					text: userText,
@@ -821,7 +850,7 @@ export class StageEngine {
 
 	/** 再生成：叶已钉在 user（swipe/reroll 已 branch），不追加 user 消息直接开演；directorNote 同 performTurn */
 	async regenerate(directorNote?: string): Promise<StageTurnEndInfo> {
-		if (this.#busy) return { aborted: false, error: "busy" };
+		if (this.#busy || this.#refreshing) return { aborted: false, error: "busy" };
 		const info = await this.#run(null, directorNote);
 		await this.#drain();
 		return info;
@@ -955,7 +984,7 @@ export class StageEngine {
 	}
 
 	async #drain(): Promise<void> {
-		while (this.#queue.length > 0 && !this.#busy) {
+		while (this.#queue.length > 0 && !this.#busy && !this.#refreshing) {
 			const next = this.#queue.shift();
 			if (next !== undefined) {
 				const info = await this.#run(next.text, next.note);
@@ -974,6 +1003,7 @@ export class StageEngine {
 		ev.onTurnStart?.();
 		let endInfo: StageTurnEndInfo = { aborted: false };
 		try {
+			if (this.#turnMode === "roleplay") await this.#recoverPendingScribes();
 			endInfo = await this.#turn(userText, directorNote);
 		} catch (err) {
 			const msg = err instanceof Error ? err.message : String(err);
@@ -1532,12 +1562,15 @@ export class StageEngine {
 			// 记账（第三步）：world_state_update 已撤出模型视野，账本整体归封笔后的场记旁路。
 			// 触发是结构信号（本拍有正文＝封笔），扮演者无感；场记读「已写出的正文＋当前账本」
 			// 出 patch，判断在模型、落账由 harness 死板执行（叶守卫在 runScribeTurn 内）。
-			if (entryId && !aborted && finalText) {
+			if (this.#turnMode === "roleplay" && entryId && !aborted && finalText) {
 				const cleanForScribe = prepareScribeAssistantText(finalText, materials.promptRules, {
 					charName: card.name,
 					userName: config.userName,
 				});
-				await this.#scribe({ model, auth: { apiKey, headers }, materials, sm, ev, state, userText: lastUserText, assistantText: cleanForScribe });
+				sm.appendCustomEntry("rp-scribe-pending", { beatId: entryId, userText: lastUserText, assistantText: cleanForScribe });
+				sm.flush();
+				ev.onPendingScribes?.(this.pendingScribeCount());
+				await this.#scribe({ model, auth: { apiKey, headers }, materials, sm, ev, state, userText: lastUserText, assistantText: cleanForScribe, beatId: entryId });
 			}
 			this.#pendingPanelData = {};
 
@@ -1952,7 +1985,7 @@ export class StageEngine {
 	 * 流式中拒绝——压缩要改上下文，不能与正在装配的一拍打架。
 	 */
 	async compactNow(): Promise<CompactOutcome> {
-		if (this.#busy) return { kind: "skipped", reason: "busy" };
+		if (this.#busy || this.#refreshing) return { kind: "skipped", reason: "busy" };
 		const model = this.#deps.getModel();
 		if (!model) return { kind: "failed", error: "尚未配置剧情模型" };
 		this.#busy = true;
@@ -1970,12 +2003,82 @@ export class StageEngine {
 		}
 	}
 
+	async retryPendingScribes(): Promise<{ kind: "applied" | "skipped" | "failed"; message?: string; pendingCount: number }> {
+		const pendingCount = this.pendingScribeCount();
+		if (this.#busy || this.#refreshing) return { kind: "skipped", message: t("当前有生成或记账任务。"), pendingCount };
+		if (!pendingCount) return { kind: "skipped", message: t("当前没有待补记账。"), pendingCount };
+		this.#refreshing = true;
+		try {
+			await this.#recoverPendingScribes(false);
+			return { kind: "applied", message: t("待补记账已完成。"), pendingCount: this.pendingScribeCount() };
+		} catch (error) {
+			return { kind: "failed", message: error instanceof Error ? error.message : String(error), pendingCount: this.pendingScribeCount() };
+		} finally {
+			this.#refreshing = false;
+			await this.#drain();
+		}
+	}
+
+	async refreshState(onStage?: (stage: "prepare" | "analyze" | "write") => void): Promise<{ kind: "applied" | "skipped" | "stale" | "failed"; applied?: string[]; message?: string }> {
+		onStage?.("prepare");
+		if (this.#busy || this.#refreshing) return { kind: "skipped", message: t("当前有生成或记账任务。") };
+		const model = this.#deps.getModel();
+		if (!model) return { kind: "failed", message: t("尚未配置剧情模型。") };
+		const sm = this.#deps.getSession().sessionManager;
+		const materials = loadStageMaterials(this.#deps.cwd);
+		const branch = storyBranch(applyDraftRevisions(sm.getBranch() as BranchEntryLike[]) as BranchEntryLike[]);
+		const beats = completedStoryBeats(branch);
+		if (!beats.length) return { kind: "skipped", message: t("当前分支还没有已完成的剧情拍。") };
+		const recent = beats.slice(-12);
+		const context = serializeForSummary(branch.slice(recent[0]!.start, recent.at(-1)!.end + 1), materials.config.userName, materials.card.name).slice(-20_000);
+		if (!context.trim()) return { kind: "skipped", message: t("当前分支没有可对账的剧情正文。") };
+		const stateFor = (entries: BranchEntryLike[]) => seedMvuIfNeeded(
+			stateFromBranch(storyBranch(applyDraftRevisions(entries) as BranchEntryLike[])),
+			materials.allLoreEntries ?? materials.card.book,
+			materials.config.userName,
+			materials.card.name,
+			materials.cardAuthorScripts,
+		) as WorldState;
+		const state = stateFor(sm.getBranch() as BranchEntryLike[]);
+		this.#refreshing = true;
+		try {
+			const auth = await this.#deps.getAuth(model);
+			const result = await runScribeTurn({
+				sideText: (systemPrompt, userText) => this.#sideText(model, systemPrompt, userText, auth, undefined, "scribe"),
+				appendStateEntry: (next) => sm.appendCustomEntryAndFlush(STATE_ENTRY_TYPE, next),
+				getLeafId: () => this.#deps.getSession().sessionManager === sm ? sm.getLeafId() : null,
+				getState: () => stateFor(sm.getBranch() as BranchEntryLike[]),
+				stateFile: this.#deps.getStateFile?.(sm.getSessionId()),
+				onStage,
+				onActivity: (detail) => this.#deps.events?.onActivity?.(detail),
+			}, {
+				state,
+				userText: "",
+				assistantText: `【当前分支最近剧情·用于状态对账】\n${context}`,
+				charName: materials.card.name,
+				userName: materials.config.userName,
+				mvuRules: state.mvu ? findMvuRules(materials.card.book) : undefined,
+				reconcile: true,
+			});
+			sm.flush();
+			if (result.kind === "failed") return { kind: "failed", message: result.error };
+			if (result.kind === "stale") return { kind: "stale", message: t("对账期间分支或状态发生变化，未写入。") };
+			if (result.kind === "skipped") return { kind: "skipped", message: result.reason === "unchanged" ? t("状态已与当前剧情一致。") : t("当前剧情没有需要更新的状态。") };
+			return { kind: "applied", applied: result.applied, message: t("已更新 {n} 项状态。", { n: result.applied.length }) };
+		} catch (error) {
+			return { kind: "failed", message: error instanceof Error ? error.message : String(error) };
+		} finally {
+			this.#refreshing = false;
+			await this.#drain();
+		}
+	}
+
 	/**
 	 * 手动补跑一次场记记账（/scribe 与状态栏「刷新状态」按钮共用）。
 	 * 扮演模式取分支最近一拍正文，agent 模式取最近修改的一章正文；复用 #scribe（同叶守卫、同旁路模型与 maxTokens）。
 	 */
 	async rescribeNow(): Promise<ScribeRunOutcome> {
-		if (this.#busy) return { kind: "skipped", reason: "busy" };
+		if (this.#busy || this.#refreshing) return { kind: "skipped", reason: "busy" };
 		const model = this.#deps.getModel();
 		if (!model) return { kind: "failed", error: "尚未配置剧情模型" };
 		this.#busy = true;
@@ -2045,7 +2148,7 @@ export class StageEngine {
 	 */
 	async #scribe(o: {
 		model: StageModelLike; auth: { apiKey?: string; headers?: Record<string, string | null> }; materials: StageMaterials;
-		sm: StageSessionManager; ev: StageEvents; state: WorldState; userText: string; assistantText: string;
+		sm: StageSessionManager; ev: StageEvents; state: WorldState; userText: string; assistantText: string; beatId?: string;
 	}): Promise<ScribeRunOutcome> {
 		const { model, auth, materials, sm, ev, state } = o;
 		// MVU 卡：开演前若树还没建（首拍/老会话），从卡的初值声明懒建——世界书 [initvar] 优先，
@@ -2073,12 +2176,17 @@ export class StageEngine {
 					),
 				}
 			: seededState;
+		const appendCheckpoint = (next: WorldState) => {
+			if (o.beatId) sm.appendCustomEntryAndFlush(STATE_ENTRY_TYPE, { ...next, __scribeBeatId: o.beatId });
+			else sm.appendCustomEntryAndFlush(STATE_ENTRY_TYPE, next);
+		};
+		const leafBefore = sm.getLeafId();
 		const r = await runScribeTurn(
 			{
 				// 不传硬编码上限，优先遵循连接配置中模型条目的 maxTokens（未配则回落 8192），避免思考模型或长账本被 2048 截断
 				sideText: (sp, ut) => this.#sideText(model, sp, ut, auth, undefined, "scribe"),
-				appendStateEntry: (s) => sm.appendCustomEntryAndFlush(STATE_ENTRY_TYPE, s),
-				getLeafId: () => sm.getLeafId(),
+				appendStateEntry: appendCheckpoint,
+				getLeafId: () => this.#deps.getSession().sessionManager === sm ? sm.getLeafId() : null,
 				stateFile: this.#deps.getStateFile?.(sm.getSessionId()),
 				onActivity: (d) => ev.onActivity?.(d),
 			},
@@ -2094,7 +2202,16 @@ export class StageEngine {
 		if (r.kind === "failed") {
 			console.error(`[stage-scribe] 记账跳过：${r.error}`);
 			ev.onActivity?.(t("记账跳过：{error}", { error: r.error.length > 120 ? `${r.error.slice(0, 120)}…` : r.error }));
+			ev.onNotify?.("warning", t("记账失败：{error}", { error: r.error }));
+			ev.onPendingScribes?.(this.pendingScribeCount());
+			return r;
 		}
+		if (r.kind === "stale") {
+			ev.onPendingScribes?.(this.pendingScribeCount());
+			return r;
+		}
+		if (r.kind === "skipped" && (this.#deps.getSession().sessionManager !== sm || sm.getLeafId() !== leafBefore)) return { kind: "stale" };
+		if (r.kind === "skipped" && o.beatId) sm.appendCustomEntry("rp-scribe-complete", { beatId: o.beatId });
 		/**
 		 * 场记这拍没落账（无变化/解析失败/切了分支），新声明的面板数据就没人写下来——
 		 * 而 panel_write 不会再调一次，那棵树会永久丢失、面板永远显示不出值。所以补一笔。
@@ -2110,7 +2227,50 @@ export class StageEngine {
 			}
 		}
 		sm.flush();
+		ev.onPendingScribes?.(this.pendingScribeCount());
 		return r;
+	}
+
+	async #recoverPendingScribes(discoverMissing = true): Promise<void> {
+		const sm = this.#deps.getSession().sessionManager;
+		const branch = storyBranch(applyDraftRevisions(sm.getBranch() as BranchEntryLike[]) as BranchEntryLike[]);
+		const snapshots = branch.flatMap((entry, index) => entry.type === "custom" && entry.customType === STATE_ENTRY_TYPE ? [index] : []);
+		const completed = completedScribeBeatIdsFromBranch(branch);
+		const pending = pendingScribesFromBranch(branch, completed);
+		if (discoverMissing && snapshots.length) {
+			const lastSnapshot = snapshots.at(-1)!;
+			const pendingIds = new Set(pending.map((item) => item.beatId));
+			const materials = loadStageMaterials(this.#deps.cwd);
+			for (const beat of completedStoryBeats(branch).slice(-12)) {
+				if (beat.end <= lastSnapshot) continue;
+				const user = branch[beat.start];
+				const assistant = branch[beat.end];
+				if (!user?.id || !assistant?.id || completed.has(assistant.id) || pendingIds.has(assistant.id)) continue;
+				const item = {
+					beatId: assistant.id,
+					userText: contextText(user.message?.content),
+					assistantText: prepareScribeAssistantText(contextText(assistant.message?.content), materials.promptRules, { charName: materials.card.name, userName: materials.config.userName }),
+				};
+				if (!item.assistantText.trim()) continue;
+				sm.appendCustomEntry("rp-scribe-pending", item);
+				pending.push(item);
+				pendingIds.add(item.beatId);
+			}
+			sm.flush();
+			this.#deps.events?.onPendingScribes?.(this.pendingScribeCount());
+		}
+		if (!pending.length) return;
+		const model = this.#deps.getModel();
+		if (!model) throw new Error(t("待补记账未完成：请先配置剧情模型后重试。"));
+		const materials = loadStageMaterials(this.#deps.cwd);
+		const leafBefore = sm.getLeafId();
+		const auth = await this.#deps.getAuth(model);
+		if (this.#deps.getSession().sessionManager !== sm || sm.getLeafId() !== leafBefore) throw new Error(t("记账期间会话或分支已切换，未写入。"));
+		for (const beat of pending) {
+			const state = stateFromBranch(storyBranch(applyDraftRevisions(sm.getBranch() as BranchEntryLike[]) as BranchEntryLike[]));
+			const outcome = await this.#scribe({ model, auth, materials, sm, ev: this.#deps.events ?? {}, state, userText: beat.userText, assistantText: beat.assistantText, beatId: beat.beatId });
+			if (outcome.kind === "failed" || outcome.kind === "stale") throw new Error(t("前一拍状态仍未同步。剧情尚未继续；请检查旁路模型后重试。"));
+		}
 	}
 
 	/**
@@ -2849,6 +3009,7 @@ export class StageEngine {
 				}
 				const text = textOfAssistant(final);
 				report(text.length);
+				if (final.stopReason === "length") return { error: `旁路回复被截断（stopReason=length；配置上限 ${resolvedMaxTokens} token）` };
 				return text || { error: "最终消息无文本" };
 			} catch (err) {
 				const errMsg = err instanceof Error ? err.message : String(err);

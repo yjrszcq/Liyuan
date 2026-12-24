@@ -8,16 +8,20 @@ import { apiPost, apiPut, type StatePatchResult } from "../api.ts";
 import type { WorldState } from "../wire.ts";
 import { IconRefresh, IconTrash } from "./icons.tsx";
 import { ConfirmButton, useAction } from "./kit.tsx";
-import { Editable, isEmptyState } from "./StatusStrip.tsx";
+import { Editable } from "./StatusStrip.tsx";
 import { t } from "../i18n/index.ts";
 
 export interface StatusPanelProps {
 	state: WorldState | null;
+	pendingScribes: number;
+	refreshStage: "prepare" | "analyze" | "write" | null;
+	onRefreshRequest: (requestId: string | null) => void;
 	toast: (level: "info" | "warning" | "error", text: string) => void;
 }
 
-export function StatusPanel({ state, toast }: StatusPanelProps) {
+export function StatusPanel({ state, pendingScribes, refreshStage, onRefreshRequest, toast }: StatusPanelProps) {
 	const { busy, run } = useAction(toast);
+	const refreshing = busy || refreshStage !== null;
 
 	const patch = (p: Record<string, unknown>) =>
 		run(async () => {
@@ -27,20 +31,23 @@ export function StatusPanel({ state, toast }: StatusPanelProps) {
 
 	const refresh = () =>
 		run(async () => {
-			const r = await apiPost<{ kind: string; applied?: string[]; reason?: string; error?: string }>("/api/state/refresh", {});
-			if (r.kind === "applied") {
-				toast("info", t("状态栏已更新（{n} 项变更）", { n: r.applied?.length ?? 0 }));
-			} else if (r.kind === "failed") {
-				toast("error", t("状态更新失败：{error}", { error: r.error ?? "" }));
-			} else if (r.kind === "stale") {
-				toast("warning", t("状态更新已丢弃（期间切换了分支）"));
-			} else if (r.reason === "empty-patch") {
-				toast("info", t("当前状态已是最新，无需更新"));
-			} else if (r.reason === "busy") {
-				toast("info", t("正在演出中，稍后再更新状态"));
-			} else {
-				toast("info", t("尚无可供分析的正文"));
+			const requestId = crypto.randomUUID();
+			onRefreshRequest(requestId);
+			try {
+				const r = await apiPost<{ kind: string; applied?: string[]; message?: string; error?: string }>("/api/state/refresh", { requestId });
+				if (r.kind === "failed") toast("error", r.message ?? r.error ?? t("状态更新失败"));
+				else if (r.kind === "stale") toast("warning", r.message ?? t("状态更新已丢弃"));
+				else if (r.message) toast("info", r.message);
+			} finally {
+				onRefreshRequest(null);
 			}
+		});
+
+	const retry = () =>
+		run(async () => {
+			const r = await apiPost<{ kind: string; message?: string; pendingCount: number }>("/api/state/retry-scribes", {});
+			if (r.kind === "failed") toast("error", r.message ?? t("待补记账失败"));
+			else if (r.message) toast(r.kind === "skipped" ? "warning" : "info", r.message);
 		});
 
 	const num = (v: string, fallback: number): number => {
@@ -48,7 +55,6 @@ export function StatusPanel({ state, toast }: StatusPanelProps) {
 		return Number.isFinite(n) ? n : fallback;
 	};
 
-	const empty = !state || isEmptyState(state);
 	const characters = Object.entries(state?.characters ?? {});
 	const flags = Object.entries(state?.flags ?? {});
 	const inventory = state?.inventory ?? [];
@@ -56,25 +62,26 @@ export function StatusPanel({ state, toast }: StatusPanelProps) {
 
 	return (
 		<div className="status-panel">
-			{empty && (
-				<div className="sp-empty-banner">
-					{t("随剧情展开，时间、地点、登场人物与随身行囊将由场记自动登记入册。")}
-				</div>
-			)}
 
 			{/* ── 戏境时空 ── */}
 			<section className="sp-section">
 				<div className="sp-section-head">
 					<span className="sp-section-title">{t("戏境时空")}</span>
+					{pendingScribes > 0 && (
+						<button type="button" className="sp-refresh-btn" disabled={refreshing} onClick={retry} title={t("重试自动记账失败的剧情拍")}>
+							<IconRefresh size={12} />
+							<span>{t("重新记账 {n} 拍", { n: pendingScribes })}</span>
+						</button>
+					)}
 					<button
 						type="button"
-						className="sp-refresh-btn"
-						disabled={busy}
+						className={`sp-refresh-btn${refreshing ? " is-busy" : ""}`}
+						disabled={refreshing}
 						onClick={refresh}
-						title={t("基于最新剧情重新运行一轮场记以更新状态栏")}
+						title={t("基于当前分支近期剧情对账并更新状态")}
 					>
 						<IconRefresh size={12} />
-						<span>{busy ? t("更新中…") : t("手动更新")}</span>
+						<span>{refreshing ? t(refreshStage === "prepare" ? "准备剧情…" : refreshStage === "analyze" ? "场记分析中…" : refreshStage === "write" ? "写回账本…" : "更新中…") : t("手动更新")}</span>
 					</button>
 				</div>
 				<div className="sp-section-body">

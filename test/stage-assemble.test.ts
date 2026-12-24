@@ -8,6 +8,7 @@ import {
 	applyHistoryInjections,
 	buildStageInjection,
 	buildStageSystemPrompt,
+	completedStoryBeats,
 	rebuildHistory,
 	stateFromBranch,
 	type BranchEntryLike,
@@ -27,6 +28,18 @@ const userE = (text: string): BranchEntryLike => ({
 const asstE = (text: string): BranchEntryLike => ({
 	type: "message",
 	message: { role: "assistant", content: [{ type: "text", text }] },
+});
+
+test("completedStoryBeats：仅统计非幕后用户输入及已定稿的助手正文", () => {
+	const branch: BranchEntryLike[] = [
+		userE("//幕后旁白"),
+		asstE("幕后回应"),
+		userE("我走进大厅。"),
+		{ ...asstE("未完成草稿"), message: { role: "assistant", content: "未完成草稿", stopReason: "length" } },
+		userE("我再次行礼。"),
+		asstE("大臣们依次回礼。"),
+	];
+	assert.deepEqual(completedStoryBeats(branch), [{ start: 4, end: 5 }]);
 });
 
 test("rebuildHistory：开场白→assistant、补丁套用、过程条目蒸发、同角色合并", () => {

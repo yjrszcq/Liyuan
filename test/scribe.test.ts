@@ -49,6 +49,12 @@ test("场记输出解析：unasked_turn 即使返回也丢弃", () => {
 	assert.equal(hit.unaskedTurn, null);
 });
 
+test("场记输出解析：跳过前置未闭合大括号并接受后续补丁", () => {
+	const hit = parseScribeResult('前言 { 这是未闭合的候选\n{"patch":{"time":"第二天清晨"}}');
+	assert.ok(hit);
+	assert.deepEqual(hit.patch, { time: "第二天清晨" });
+});
+
 test("别名提示词与解析", () => {
 	const { systemPrompt, userText } = buildLoreAliasPrompt(
 		[{ uid: 1, keys: ["gloomhound", "beast"], comment: "gloomhound", excerpt: "beasts of darkness..." }],

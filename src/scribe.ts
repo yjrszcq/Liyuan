@@ -38,6 +38,7 @@ interface ScribePromptInput {
 	 * 与 mvu 是同一件事换个主人：那棵是卡的树，这些是梨园自己面板的树。
 	 */
 	panels?: Array<{ name: string; tree: MvuTree }>;
+	reconcile?: boolean;
 }
 
 export interface ScribeResult {
@@ -62,6 +63,11 @@ export interface ScribeResult {
 export function buildScribeTurnPrompt(input: ScribePromptInput): { systemPrompt: string; userText: string } {
 	const en = getUiLocale() === "en";
 	const { state, userText, assistantText, charName, userName, mvu } = input;
+	const reconcileInstruction = input.reconcile
+		? en
+			? "\n\nThis is a reconciliation across recent completed story, not a single new turn. Compare the current ledger with what the recent story establishes now. Emit absolute current values, never incremental deltas. Do not replay already-accounted events or accumulate affinity changes again. Correct only fields supported by the supplied story."
+			: "\n\n这是对近期已完成剧情的状态对账，不是新的一拍。请比较当前账本与近期剧情最终确立的状态，输出绝对当前值，不要输出增量。不要重复记账已处理过的事件，也不要再次累加好感变化。只修正剧情文本明确支持的字段。"
+		: "";
 	const panels = input.panels?.filter((p) => p.tree && typeof p.tree === "object") ?? [];
 	const knownCharacters = Object.keys(state.characters);
 	const nameGuide = en
@@ -120,7 +126,7 @@ Output field:
 - "plot_threads": string array, full replacement — provide the full list when adding or resolving plot threads.
 Notes: record negative outcomes too (rejected gift -> item stays with original owner; broken promise -> record in flags); add new promises, appointments, and foreshadowing to plot_threads; omit unchanged fields from patch; if nothing changed at all, set "patch" to {}.${mvuSystemSection}${panelSystemSection}
 
-Output ONLY a JSON object, e.g. {"patch":{...}${mvu ? `,"mvu_patch":{...}` : ""}${panels.length ? `,"panel_patch":{...}` : ""}} or {"patch":{}${mvu ? `,"mvu_patch":{}` : ""}${panels.length ? `,"panel_patch":{}` : ""}}. Do not output warnings or any other text.`
+Output ONLY a JSON object, e.g. {"patch":{...}${mvu ? `,"mvu_patch":{...}` : ""}${panels.length ? `,"panel_patch":{...}` : ""}} or {"patch":{}${mvu ? `,"mvu_patch":{}` : ""}${panels.length ? `,"panel_patch":{}` : ""}}. Do not output warnings or any other text.${reconcileInstruction}`
 		: `你是一场角色扮演的场记。阅读【当前账本】与【本轮对话】，只做一件事：输出 JSON，更新需要记账的持久变化。
 
 输出唯一字段：
@@ -132,7 +138,7 @@ Output ONLY a JSON object, e.g. {"patch":{...}${mvu ? `,"mvu_patch":{...}` : ""}
 - "plot_threads"：字符串数组，整体替换——新增或了结剧情线时给出完整清单。
 要点：否定性事件也要记账（赠礼被拒→物品仍在原主处；承诺被收回→记入 flags）；新的承诺、约定、伏笔进 plot_threads；没有变化的字段不要出现在 patch 中；完全无变化则 "patch" 为 {}。${mvuSystemSection}${panelSystemSection}
 
-只输出 JSON 对象，例如 {"patch":{...}${mvu ? `,"mvu_patch":{...}` : ""}${panels.length ? `,"panel_patch":{...}` : ""}} 或 {"patch":{}${mvu ? `,"mvu_patch":{}` : ""}${panels.length ? `,"panel_patch":{}` : ""}}。不要输出 warnings、不要输出其他文字。`;
+只输出 JSON 对象，例如 {"patch":{...}${mvu ? `,"mvu_patch":{...}` : ""}${panels.length ? `,"panel_patch":{...}` : ""}} 或 {"patch":{}${mvu ? `,"mvu_patch":{}` : ""}${panels.length ? `,"panel_patch":{}` : ""}}。不要输出 warnings、不要输出其他文字。${reconcileInstruction}`;
 
 	// MVU 树当前值 + 更新规则：放 user 段（数据不是指令），供场记判断哪些值该动。
 	const mvuUserSection = mvu
@@ -226,7 +232,10 @@ export function parseScribeResult(text: string): ScribeResult | null {
 				}
 			}
 		}
-		if (end === -1) break;
+		if (end === -1) {
+			idx = start + 1;
+			continue;
+		}
 		try {
 			const obj = JSON.parse(t.slice(start, end + 1)) as Record<string, unknown>;
 			if (obj && typeof obj === "object" && !Array.isArray(obj)) {

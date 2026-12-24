@@ -56,6 +56,29 @@ const textOf = (content: unknown): string => {
 		.join("");
 };
 
+/** 已投影剧情分支中的完成拍，以用户输入和已定稿助手正文为边界。 */
+export function completedStoryBeats(branch: BranchEntryLike[]): Array<{ start: number; end: number }> {
+	const beats: Array<{ start: number; end: number }> = [];
+	let start = -1;
+	for (let i = 0; i < branch.length; i++) {
+		const entry = branch[i]!;
+		if (entry.type !== "message" || !entry.message) continue;
+		const message = entry.message;
+		if (message.role === "user") {
+			const text = textOf(message.content).trim();
+			start = text && !isBackstageText(text) ? i : -1;
+		} else if (start >= 0 && message.role === "assistant") {
+			const phase = (message.details?.rpDraft as { phase?: string } | undefined)?.phase;
+			const sealed = phase ? phase === "sealed" : !message.stopReason || message.stopReason === "stop";
+			if (sealed && cleanAssistantText(textOf(message.content)).trim()) {
+				beats.push({ start, end: i });
+				start = -1;
+			}
+		}
+	}
+	return beats;
+}
+
 /** 叙事向 custom 消息 → 历史角色映射；不在表内的 custom 不进送模流 */
 const CUSTOM_AS_ASSISTANT = new Set(["rp-greeting", "rp-edited-reply"]);
 const CUSTOM_AS_USER = new Set(["rp-import"]);
