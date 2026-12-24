@@ -8,6 +8,7 @@ import {
 	applyWallpaper,
 	getActiveTheme,
 	getActiveThemeId,
+	hasManualThemePreference,
 	getCustomCss,
 	getWallpaperConfig,
 } from "./themes.ts";
@@ -31,10 +32,23 @@ export function setTheme(mode: ThemeMode): void {
 	applyTheme(mode);
 }
 
+let systemThemeQuery: MediaQueryList | null = null;
+let systemThemeListener: ((event: MediaQueryListEvent) => void) | null = null;
+
+const syncSystemTheme = () => {
+	if (hasManualThemePreference()) return;
+	applyThemeById(window.matchMedia("(prefers-color-scheme: dark)").matches ? "xuanhei" : "zhusha", false);
+};
+
 /** 启动时尽早调用，避免白闪 */
 export function initTheme(): ThemeMode {
 	const id = getActiveThemeId();
-	applyThemeById(id);
+	applyThemeById(id, hasManualThemePreference());
+	if (!systemThemeQuery && typeof window !== "undefined" && window.matchMedia) {
+		systemThemeQuery = window.matchMedia("(prefers-color-scheme: dark)");
+		systemThemeListener = syncSystemTheme;
+		systemThemeQuery.addEventListener("change", systemThemeListener);
+	}
 	applyWallpaper(getWallpaperConfig());
 	applyCustomCss(getCustomCss());
 	return getActiveTheme().isDark ? "dark" : "light";

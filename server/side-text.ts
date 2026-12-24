@@ -24,7 +24,7 @@ export function createSideTextOnce(stream: StageStreamFn) {
 				else if (e.type === "error") return { error: e.error?.errorMessage || `stopReason=${e.error?.stopReason ?? "?"}` };
 			}
 			if (!final) return { error: t("流未产出最终消息") };
-			if (final.stopReason === "length") return { error: `旁路回复被截断（stopReason=length；配置上限 ${resolvedMaxTokens} token）` };
+			if (final.stopReason === "length") return { error: t("旁路回复被截断（stopReason=length；配置上限 {n} token）", { n: resolvedMaxTokens }) };
 			const text = final.content
 				.filter((c) => c.type === "text")
 				.map((c) => c.text ?? "")

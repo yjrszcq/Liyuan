@@ -105,6 +105,8 @@ export interface WireMsg {
 	/** 发言者显示名（narrative/greeting 为角色名，user 为用户名） */
 	name?: string;
 	text: string;
+	/** 显示处理前的消息正文，仅与 text 不同时携带，供卡脚本和编辑使用。 */
+	rawText?: string;
 	/** 模型思维链（原始输出，UI 折叠呈现；无则缺省） */
 	thinking?: string;
 	/**
@@ -630,6 +632,7 @@ export function toWireMsg(m: unknown, names: WireNames, opts?: ToWireOpts): Wire
 			channel,
 			name: names.charName,
 			text: body,
+			...(text !== body ? { rawText: text } : {}),
 			...(thinking ? { thinking } : {}),
 			...(timeline ? { timeline } : {}),
 			...(notes && notes.length > 0 ? { notes } : {}),
@@ -648,21 +651,27 @@ export function toWireMsg(m: unknown, names: WireNames, opts?: ToWireOpts): Wire
 			const index = typeof pick?.index === "number" && Number.isFinite(pick.index) ? Math.max(0, pick.index) : undefined;
 			const total = typeof pick?.total === "number" && Number.isFinite(pick.total) ? Math.max(0, pick.total) : undefined;
 			// 先皮肤（开局占位→HTML）再策略；已是 HTML 载荷则不再 unwrap
+			const display = prepareDisplayText(text, skin);
 			return {
 				channel: "greeting",
 				name: names.charName,
-				text: prepareDisplayText(text, skin),
+				text: display,
+				...(text !== display ? { rawText: text } : {}),
 				...(index !== undefined && total !== undefined && total > 0
 					? { greetingPick: { index, total } }
 					: {}),
 			};
 		}
 		/** 用户手改后的角色回复：显示同叙事通道 */
-		if (msg.customType === "rp-edited-reply") {
-			return text ? { channel: "narrative", name: names.charName, text: prepareDisplayText(text, skin) } : null;
-		}
-		if (msg.customType === "rp-import") {
-			return text ? { channel: "import", text: prepareDisplayText(text, skin) } : null;
+		if (msg.customType === "rp-edited-reply" || msg.customType === "rp-import") {
+			if (!text) return null;
+			const display = prepareDisplayText(text, skin);
+			return {
+				channel: msg.customType === "rp-edited-reply" ? "narrative" : "import",
+				...(msg.customType === "rp-edited-reply" ? { name: names.charName } : {}),
+				text: display,
+				...(text !== display ? { rawText: text } : {}),
+			};
 		}
 		// agent 模式：检查点卡片（main.ts branchMessages 由 liyuan-story-checkpoint 条目投影而来）
 		if (msg.customType === STORY_CHECKPOINT_TYPE) {
@@ -762,6 +771,9 @@ export function foldTurnNarratives(msgs: WireMsg[]): WireMsg[] {
 		out[slot] = {
 			...prev,
 			text: join(prev.text, m.text),
+			...(prev.rawText !== undefined || m.rawText !== undefined
+				? { rawText: join(prev.rawText ?? prev.text, m.rawText ?? m.text) }
+				: {}),
 			...(thinking ? { thinking } : {}),
 			// 变体元数据以最后一段为准（annotateSwipes 挂在末条）
 			...(m.swipe ? { swipe: m.swipe } : prev.swipe ? { swipe: prev.swipe } : {}),

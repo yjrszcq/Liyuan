@@ -139,6 +139,29 @@ test("显示层剥预设脚手架：draft_notes/content/HTML 注释；假思维�
 	assert.ok(w?.thinking?.includes("分析要点"), "草稿进折叠思维链");
 });
 
+test("卡脚本原文独立于显示结果，覆盖开场、导入、手改与多段回复", () => {
+	const raw = "<Options>隐藏标签内的原始消息</Options>";
+	const variants = [
+		{ role: "assistant", content: [{ type: "text", text: raw }] },
+		...(["rp-greeting", "rp-import", "rp-edited-reply"] as const).map((customType) => ({ role: "custom", customType, content: raw })),
+	];
+	for (const message of variants) {
+		const wired = toWireMsg(message, names);
+		assert.ok(wired);
+		assert.equal(wired.rawText, raw);
+		assert.equal(wired.text, "隐藏标签内的原始消息");
+	}
+	for (const firstIsRaw of [true, false]) {
+		const transformed = toWireMsg(variants[0], names)!;
+		const plain = { channel: "narrative" as const, text: "普通正文" };
+		const pair = firstIsRaw ? [transformed, plain] : [plain, transformed];
+		const merged = foldTurnNarratives([{ channel: "user", text: "开始" }, ...pair]);
+		assert.equal(merged[1].rawText, pair.map((m) => m.rawText ?? m.text).join("\n\n"));
+		assert.equal(merged[1].text, pair.map((m) => m.text).join("\n\n"));
+	}
+	assert.equal(toWireMsg({ role: "assistant", content: [{ type: "text", text: "普通正文" }] }, names)?.rawText, undefined);
+});
+
 test("纯工具轮 assistant（无正文）跳过", () => {
 	const msg = { role: "assistant", content: [{ type: "toolCall", id: "t1", name: "x", arguments: {} }] };
 	assert.equal(toWireMsg(msg, names), null);

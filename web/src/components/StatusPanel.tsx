@@ -81,7 +81,7 @@ export function StatusPanel({ state, pendingScribes, refreshStage, onRefreshRequ
 						title={t("基于当前分支近期剧情对账并更新状态")}
 					>
 						<IconRefresh size={12} />
-						<span>{refreshing ? t(refreshStage === "prepare" ? "准备剧情…" : refreshStage === "analyze" ? "场记分析中…" : refreshStage === "write" ? "写回账本…" : "更新中…") : t("手动更新")}</span>
+						<span>{refreshing ? refreshStage === "prepare" ? t("准备剧情…") : refreshStage === "analyze" ? t("场记分析中…") : refreshStage === "write" ? t("写回账本…") : t("更新中…") : t("手动更新")}</span>
 					</button>
 				</div>
 				<div className="sp-section-body">

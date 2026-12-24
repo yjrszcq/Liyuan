@@ -6,6 +6,7 @@
  */
 
 import type { DisplayRule } from "./cardfront.ts";
+import { findFencedHtmlBlock } from "./htmlMarkup.ts";
 
 const escapeReg = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
@@ -262,6 +263,39 @@ export function applySkinKeepingBody(
 	return pieces.map((p) => applyCardSkin(p, rules, macros)).join("");
 }
 
+interface HtmlScope {
+	start: number;
+	end: number;
+}
+
+function findBareHtmlDocument(text: string, fromIndex = 0): HtmlScope | null {
+	const re =
+		/(?:^|\n)[ \t]*(<!doctype\s+html\b[\s\S]*?<\/html\s*>|<html[\s>][\s\S]*?<\/html\s*>|<head[\s>][\s\S]*?<\/body\s*>|<body[\s>][\s\S]*?<\/body\s*>)/gi;
+	re.lastIndex = Math.max(0, fromIndex - 1);
+	for (let match = re.exec(text); match; match = re.exec(text)) {
+		if (!match[1]) continue;
+		const start = match.index + match[0].indexOf(match[1]);
+		if (start < fromIndex) continue;
+		return { start, end: start + match[1].length };
+	}
+	return null;
+}
+
+/** Find complete documents without mistaking nested markdown fences for independent frames. */
+function htmlScopes(text: string): HtmlScope[] {
+	const scopes: HtmlScope[] = [];
+	let fromIndex = 0;
+	while (fromIndex < text.length) {
+		const fenced = findFencedHtmlBlock(text, fromIndex);
+		const bare = findBareHtmlDocument(text, fromIndex);
+		const next = fenced && (!bare || fenced.start < bare.start) ? fenced : bare;
+		if (!next || next.end <= fromIndex) break;
+		scopes.push({ start: next.start, end: next.end });
+		fromIndex = next.end;
+	}
+	return scopes;
+}
+
 export function applyCardSkin(
 	text: string,
 	rules: DisplayRule[],
@@ -269,6 +303,7 @@ export function applyCardSkin(
 ): string {
 	let out = text;
 	let lower: string | null = null;
+	let scopes: HtmlScope[] | undefined;
 	for (const r of rules) {
 		try {
 			const source = substMacros(r.source, macros, r.substituteRegex !== 1);
@@ -285,15 +320,27 @@ export function applyCardSkin(
 			const re = new RegExp(source, r.flags);
 			const template = substMacros(r.replace, macros, false);
 			const before = out;
+			let scopeIndex = 0;
 			out = out.replace(re, (match, ...args) => {
 				// args: g1, g2, …, offset, input[, groupsObj]
 				const last = args[args.length - 1];
 				const hasNamed = typeof last === "object" && last !== null;
 				const captEnd = hasNamed ? args.length - 3 : args.length - 2;
 				const captures = args.slice(0, Math.max(0, captEnd)) as Array<string | undefined>;
-				return expandSkinReplacement(template, match, captures, r.trim);
+				const replacement = expandSkinReplacement(template, match, captures, r.trim);
+				if (!r.isolateStyles) return replacement;
+				scopes ??= htmlScopes(before);
+				const offset = args[captEnd] as number;
+				while (scopeIndex < scopes.length && scopes[scopeIndex].end <= offset) scopeIndex++;
+				const scope = scopes[scopeIndex];
+				if (scope && offset >= scope.start && offset + match.length <= scope.end) return replacement;
+				if (/<script\b/i.test(replacement) || /\bon[a-z]+\s*=/i.test(replacement)) return replacement;
+				return `\n\n\`\`\`html\n<!DOCTYPE html>\n<html>\n<head><meta charset="utf-8" /></head>\n<body>\n${replacement}\n</body>\n</html>\n\`\`\`\n`;
 			});
-			if (out !== before) lower = null; // 文本变了，小写缓存作废
+			if (out !== before) {
+				lower = null;
+				scopes = undefined;
+			}
 		} catch {
 			// 单条坏规则不拖累整条管线
 		}

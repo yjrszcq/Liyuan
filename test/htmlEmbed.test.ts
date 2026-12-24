@@ -101,6 +101,26 @@ test("splitHtmlParts: 前缀 + 裸文档 + 文档后的内容——文档一帧�
 	assert.ok(tail.kind === "text" && tail.text.includes("收尾叙事"), "文档之后的文本不被卷进帧");
 });
 
+
+test("splitHtmlParts: 裸完整文档优先于内部 markdown HTML 围栏", () => {
+	const doc = [
+		"【开场】",
+		"<html><body>",
+		"<section>页面开头</section>",
+		"```html",
+		"<img src=cover.png>",
+		"```",
+		"<section>页面结尾</section>",
+		"</body></html>",
+		"后续叙事",
+	].join("\n");
+	const parts = splitHtmlParts(doc);
+	const html = parts.filter((part) => part.kind === "html");
+	assert.equal(html.length, 1, "internal markdown must not split the bare page");
+	assert.ok(html[0].kind === "html" && html[0].html.includes("<img src=cover.png>"));
+	assert.ok(html[0].kind === "html" && html[0].html.includes("页面结尾"));
+	assert.ok(parts.some((part) => part.kind === "text" && part.text.includes("后续叙事")));
+});
 test("looksLikeHtmlDocument: 带前缀时仍为 false（前缀容忍只做在 splitHtmlParts 里）", () => {
 	assert.equal(looksLikeHtmlDocument("【开场 · 某卡】\n<html><body>x</body></html>"), false);
 });

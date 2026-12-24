@@ -7027,15 +7027,6 @@ input.panel-search.num {
 	flex-direction: column;
 	gap: 16px;
 }
-.sp-empty-banner {
-	font-size: 12px;
-	color: var(--text-soft);
-	line-height: 1.5;
-	padding: 10px 12px;
-	background: var(--accent-wash);
-	border: 1px solid var(--hairline);
-	border-radius: var(--radius);
-}
 .sp-section {
 	display: flex;
 	flex-direction: column;

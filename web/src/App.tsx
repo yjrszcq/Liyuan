@@ -1054,7 +1054,7 @@ export default function App() {
 			.filter((m) => m.channel === "user" || m.channel === "narrative" || m.channel === "greeting")
 			.map((m, idx) => {
 				const isGreeting = idx === 0 && m.channel === "greeting";
-				const swipes = isGreeting && cardGreetings.length > 0 ? cardGreetings : [m.text];
+				const swipes = isGreeting && cardGreetings.length > 0 ? cardGreetings : [m.rawText ?? m.text];
 				const swipeId = isGreeting ? (m.greetingPick?.index ?? cardGreetingIndex ?? 0) : (m.swipe?.index ?? 0);
 				return {
 					message_id: idx,
@@ -1062,9 +1062,9 @@ export default function App() {
 					role: (m.channel === "user" ? "user" : "assistant") as "user" | "assistant",
 					channel: m.channel,
 					name: m.name ?? (m.channel === "user" ? userName : charName),
-					message: m.text,
-					mes: m.text,
-					text: m.text,
+					message: m.rawText ?? m.text,
+					mes: m.rawText ?? m.text,
+					text: m.rawText ?? m.text,
 					swipe_id: swipeId,
 					swipes,
 				};
@@ -1235,6 +1235,9 @@ export default function App() {
 				...prev,
 				...incoming,
 				text,
+				...(prev.rawText !== undefined || incoming.rawText !== undefined
+					? { rawText: [prev.rawText ?? prev.text, incoming.rawText ?? incoming.text].map((s) => s.trim()).filter(Boolean).join("\n\n") }
+					: {}),
 				...(thinking ? { thinking } : {}),
 				...(activities.length ? { activities } : {}),
 				...(segments.length ? { segments } : {}),
@@ -2255,7 +2258,7 @@ export default function App() {
 			const m = messages[idx];
 			if (!m || busy) return;
 			// 用户消息：编辑可见正文（去掉附件尾行，提交时若原有附件再拼回）
-			let draft = m.text;
+			let draft = m.rawText ?? m.text;
 			if (kind === "user") {
 				const { body } = splitAttachments(m.text);
 				draft = body;
@@ -2286,7 +2289,8 @@ export default function App() {
 			const runtimeInjections = collectLiyuanInjections();
 			sent = ws.send({ type: "reroll", text: full, ...(runtimeInjections ? { runtimeInjections } : {}) });
 		} else {
-			const orig = (messages[msgEdit.idx]?.text ?? "").trim();
+			const original = messages[msgEdit.idx];
+			const orig = (original?.rawText ?? original?.text ?? "").trim();
 			if (text === orig && msgEdit.kind === "narrative") {
 				if (!sendNotes()) {
 					pushToast("warning", t("连接还没好，改写还在编辑框里"));

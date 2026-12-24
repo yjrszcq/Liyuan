@@ -25,8 +25,9 @@ export function htmlLooksInteractive(html: string): boolean {
  */
 export function findFencedHtmlDocument(
 	text: string,
+	fromIndex = 0,
 ): { html: string; scripts: boolean; start: number; end: number } | null {
-	const found = findFencedHtmlBlock(text);
+	const found = findFencedHtmlBlock(text, fromIndex);
 	if (!found) return null;
 	const scripts = htmlLooksInteractive(found.html) || /\bscripts?\b|\bjs\b|\+/i.test(found.lang);
 	return {
@@ -89,6 +90,18 @@ function splitTopLevelBlocks(text: string): TextPart[] {
 export function splitHtmlParts(text: string): TextPart[] {
 	if (!text) return [];
 	const found = findFencedHtmlDocument(text);
+	const bare = findBareHtmlDocument(text);
+	// A bare page can contain markdown fences. Claim its outer document before an inner fence,
+	// while a fenced page still wins when its opening fence encloses a bare document.
+	if (bare && (!found || bare.start < found.start)) {
+		const parts: TextPart[] = [];
+		const pre = text.slice(0, bare.start);
+		if (pre.trim()) parts.push(...splitTopLevelBlocks(pre));
+		parts.push({ kind: "html", html: bare.html, scripts: htmlLooksInteractive(bare.html) });
+		const post = text.slice(bare.end);
+		if (post.trim()) parts.push(...splitHtmlParts(post));
+		return parts;
+	}
 	if (found) {
 		const parts: TextPart[] = [];
 		const pre = text.slice(0, found.start);
@@ -101,16 +114,6 @@ export function splitHtmlParts(text: string): TextPart[] {
 	if (looksLikeHtmlDocument(text.trim())) {
 		const html = text.trim();
 		return [{ kind: "html", html, scripts: htmlLooksInteractive(html) }];
-	}
-	const bare = findBareHtmlDocument(text);
-	if (bare) {
-		const parts: TextPart[] = [];
-		const pre = text.slice(0, bare.start);
-		if (pre.trim()) parts.push(...splitTopLevelBlocks(pre));
-		parts.push({ kind: "html", html: bare.html, scripts: htmlLooksInteractive(bare.html) });
-		const post = text.slice(bare.end);
-		if (post.trim()) parts.push(...splitHtmlParts(post));
-		return parts;
 	}
 	const re = /```html(?:\s*\+?\s*(?:scripts?|js))?[ \t]*\r?\n([\s\S]*?)```/gi;
 	const parts: TextPart[] = [];
@@ -147,14 +150,20 @@ export function looksLikeHtmlDocument(text: string): boolean {
  * 支持 `<!doctype html>...</html>`、`<html>...</html>`、以及省壳 `<head>...</body>` / `<body>...</body>`
  * （如无围栏远程加载器 `<body><script>$('body').load(...)</script></body>`）。
  */
-function findBareHtmlDocument(text: string): { html: string; start: number; end: number } | null {
-	const m =
-		/(?:^|\n)[ \t]*(<!doctype\s+html\b[\s\S]*?<\/html\s*>|<html[\s>][\s\S]*?<\/html\s*>|<head[\s>][\s\S]*?<\/body\s*>|<body[\s>][\s\S]*?<\/body\s*>)/i.exec(
-			text,
-		);
-	if (!m?.[1]) return null;
-	const start = m.index + m[0].indexOf(m[1]);
-	return { html: m[1], start, end: start + m[1].length };
+export function findBareHtmlDocument(
+	text: string,
+	fromIndex = 0,
+): { html: string; start: number; end: number } | null {
+	const re =
+		/(?:^|\n)[ \t]*(<!doctype\s+html\b[\s\S]*?<\/html\s*>|<html[\s>][\s\S]*?<\/html\s*>|<head[\s>][\s\S]*?<\/body\s*>|<body[\s>][\s\S]*?<\/body\s*>)/gi;
+	re.lastIndex = Math.max(0, fromIndex - 1);
+	for (let m = re.exec(text); m; m = re.exec(text)) {
+		if (!m[1]) continue;
+		const start = m.index + m[0].indexOf(m[1]);
+		if (start < fromIndex) continue;
+		return { html: m[1], start, end: start + m[1].length };
+	}
+	return null;
 }
 
 /**
@@ -163,6 +172,14 @@ function findBareHtmlDocument(text: string): { html: string; start: number; end:
  */
 export function isFullInterface(text: string): boolean {
 	const found = findFencedHtmlDocument(text);
+	const bare = findBareHtmlDocument(text);
+	if (bare && (!found || bare.start < found.start)) {
+		const pre = text.slice(0, bare.start).trim();
+		const post = text.slice(bare.end).trim();
+		if (post) return false;
+		if (!pre) return true;
+		return pre.length <= 80 && !pre.includes("```") && !looksLikeHtmlDocument(pre);
+	}
 	if (found) {
 		const pre = text.slice(0, found.start).trim();
 		const post = text.slice(found.end).trim();

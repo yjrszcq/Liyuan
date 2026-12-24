@@ -315,7 +315,6 @@ test("脚本变量 localStorage 按会话和角色卡隔离", () => {
 	win.__liyuanAuthorVarsWrite("chat", { marker: "first" }, "merge");
 	assert.equal(win.__liyuanAuthorVarsRead("chat").marker, "first");
 	win.__liyuanRuntimeContext = { ...win.__liyuanRuntimeContext, sessionId: "sess-02", card: "other.png" };
-	win.__liyuanScopedVars = { chat: {}, message: {}, script: {}, character: {}, preset: {}, global: {}, extension: {} };
 	assert.equal(win.__liyuanAuthorVarsRead("chat").marker, undefined);
 	win.__liyuanAuthorVarsWrite("chat", { marker: "second" }, "merge");
 	assert.equal(win.__liyuanAuthorVarsRead("chat").marker, "second");
@@ -327,6 +326,37 @@ test("脚本变量 localStorage 按会话和角色卡隔离", () => {
 	assert.equal(keys.some((key) => key.startsWith("liyuan.authorVars.message.")), false, "消息变量不写无读取方的 localStorage");
 	assert.equal(keys.some((key) => key === "liyuan.authorVars.script"), false, "脚本变量不写无会话归属的旧键");
 	assert.equal(keys.some((key) => key.startsWith("liyuan.authorVars.script.") && key !== "liyuan.authorVars.script"), true, "脚本变量写入会话隔离键");
+});
+
+test("聊天及消息快照在跨卡、同卡跨会话及返回时隔离，无需清空缓存", () => {
+	const { win, storage } = createIframeSandbox();
+	const firstContext = win.parent.__liyuanRuntimeContext;
+	const switchTo = (sessionId: string, card: string) => {
+		win.__liyuanRuntimeContext = { ...firstContext, sessionId, card };
+		win.__liyuanVariables = { stat_data: { session: sessionId } };
+	};
+	const readMarkers = () => [
+		win.getVariables({ type: "chat" }).marker,
+		win.getVariables({ type: "message", message_id: 0 }).marker,
+		win.getChatMessages(0)[0].variables.marker,
+		win.SillyTavern.getContext().chat[0].variables[0].marker,
+	];
+	storage.set("liyuan.authorVars.chat", JSON.stringify({ marker: "unowned" }));
+	switchTo("first", "first.png");
+	win.replaceVariables({ marker: "first-chat" }, { type: "chat" });
+	win.replaceVariables({ marker: "first-message" }, { type: "message", message_id: 0 });
+	assert.deepEqual(readMarkers(), ["first-chat", "first-message", "first-message", "first-message"]);
+	switchTo("second", "second.png");
+	assert.deepEqual(readMarkers(), [undefined, undefined, undefined, undefined]);
+	assert.equal(win.getVariables({ type: "message", message_id: 0 }).stat_data.session, "second");
+	win.replaceVariables({ marker: "second-chat" }, { type: "chat" });
+	win.replaceVariables({ marker: "second-message" }, { type: "message", message_id: 0 });
+	switchTo("third", "second.png");
+	assert.deepEqual(readMarkers(), [undefined, undefined, undefined, undefined]);
+	switchTo("second", "second.png");
+	assert.deepEqual(readMarkers(), ["second-chat", "second-message", "second-message", "second-message"]);
+	switchTo("first", "first.png");
+	assert.deepEqual(readMarkers(), ["first-chat", "first-message", "first-message", "first-message"]);
 });
 
 test("刀3：变量系统全7类作用域、深合并、同步/异步 updateVariablesWith 与 deleteVariable", async () => {

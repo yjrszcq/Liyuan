@@ -110,7 +110,7 @@ export const stage: Record<string, string> = {
 
 	// src/stage/scribe-run.ts
 	"输出不可解析（{chars} 字）：{detail}": "Unparseable output ({chars} chars): {detail}",
-	"记账已丢弃（本拍期间切换了分支）": "Ledger update discarded (branch switched during this beat)",
+	"记账已丢弃（调用期间分支或状态发生变化）": "Ledger update discarded (branch or state changed during the call)",
 	"记账 {summary}": "Ledger: {summary}",
 	"时间": "Time",
 	"剧情线": "Plot threads",

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { applyCardSkin, requiredLiteral } from "../web/src/cardSkin.ts";
+import { splitHtmlParts } from "../web/src/htmlEmbed.ts";
 
 const M = { charName: "青梧", userName: "旅人" };
 const wrapOpen = { name: "状态栏", source: "<StatusBlock>", flags: "gs", replace: '<div style="x"><status>' };
@@ -87,6 +88,56 @@ test("长替换串仍展开有效 $2（实卡状态栏 rawData=`$2`）", () => {
 	const out = applyCardSkin(`<state1>\n${body}\n</state1>`, [rule], M);
 	assert.ok(!out.includes("`$2`") && !out.includes("rawData = `$2`"), "不得残留字面 $2");
 	assert.ok(out.includes("青梧") && out.includes("想逃"), "捕获正文须注入模板");
+});
+
+// Page-level style isolation belongs to the replacement site. Existing documents keep one frame.
+test("页面样式: 完整 fenced and bare documents keep replacements in their existing frame", () => {
+	const rule = {
+		name: "page style",
+		source: "<StatusBar>([\\s\\S]*?)</StatusBar>",
+		flags: "g",
+		replace: '<style>.bar{color:red}</style><div class="bar">$1</div>',
+		isolateStyles: true as const,
+	};
+	const fenced = [
+		"```html",
+		"<!doctype html>",
+		"<html><body>",
+		"<StatusBar>甲</StatusBar>",
+		"```html",
+		"<img src=cover.png>",
+		"```",
+		"<StatusBar>乙</StatusBar>",
+		"</body></html>",
+		"```",
+	].join("\n");
+	const fencedOut = applyCardSkin(fenced, [rule], M);
+	const fencedParts = splitHtmlParts(fencedOut).filter((part) => part.kind === "html");
+	assert.equal(fencedParts.length, 1, "embedded markdown fences stay inside the complete page");
+	assert.ok(fencedParts[0].kind === "html" && fencedParts[0].html.includes("<style>.bar"));
+	assert.ok(fencedParts[0].kind === "html" && fencedParts[0].html.includes("<img src=cover.png>"));
+	assert.equal((fencedOut.match(/```html/g) ?? []).length, 2, "no synthetic wrapper surrounds an in-page replacement");
+
+	const bare = "<html><body><StatusBar>裸页面</StatusBar></body></html>";
+	const bareOut = applyCardSkin(bare, [rule], M);
+	const bareParts = splitHtmlParts(bareOut).filter((part) => part.kind === "html");
+	assert.equal(bareParts.length, 1);
+	assert.ok(bareParts[0].kind === "html" && bareParts[0].html.includes("裸页面"));
+	assert.ok(!bareOut.includes("```html"), "bare document is not nested in a generated fence");
+});
+
+test("页面样式: 独立的替换命中仍分别进静态帧", () => {
+	const rule = {
+		name: "page style",
+		source: "<StatusBar>([\\s\\S]*?)</StatusBar>",
+		flags: "g",
+		replace: '<style>.bar{color:red}</style><div class="bar">$1</div>',
+		isolateStyles: true as const,
+	};
+	const out = applyCardSkin("<StatusBar>一</StatusBar> 旁白 <StatusBar>二</StatusBar>", [rule], M);
+	const frames = splitHtmlParts(out).filter((part) => part.kind === "html");
+	assert.equal(frames.length, 2, "independent matches stay independent frames");
+	assert.ok(frames.every((part) => part.kind === "html" && !part.scripts));
 });
 
 // ——— 字面量预筛（8/19 性能修复）：不改语义，只跳过不可能匹配的规则 ———
