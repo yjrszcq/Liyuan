@@ -3,9 +3,11 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { createServer } from "node:http";
 
 import { cardAgentsPath, projectCardToAgents } from "../src/card-agents.ts";
-import { syncLorebookMirror } from "../server/rest.ts";
+import { applyDisabledLore, loadLorebookFile } from "../src/lorebook.ts";
+import { handleApiRequest, syncLorebookMirror } from "../server/rest.ts";
 import { buildStageInjection, buildStageSystemPrompt } from "../src/stage/assemble.ts";
 import { defaultState } from "../src/state.ts";
 import { loadStageMaterials } from "../src/stage/materials.ts";
@@ -205,6 +207,86 @@ test("世界书被删除或更换：清理历史遗留无主 '# 世界设定' �
 		assert.ok(cleaned.includes("## 某预设规则（预设）"), "预设条目保留");
 	} finally {
 		delete process.env.LIYUAN_CODING_AGENT_DIR;
+		rmSync(cwd, { recursive: true, force: true });
+	}
+});
+
+test("卡档案回写按持久身份区分同指纹的世界书条目", async () => {
+	const cwd = mkdtempSync(join(tmpdir(), "liyuan-lorebook-agents-identity-"));
+	const previousAgentDir = process.env.LIYUAN_CODING_AGENT_DIR;
+	const agentDir = join(cwd, "agentDir");
+	const cardDir = join(cwd, "cards");
+	const loreDir = join(cwd, "assets", "lorebooks");
+	const firstLore = join(loreDir, "甲书.json");
+	const secondLore = join(loreDir, "乙书.json");
+	mkdirSync(agentDir, { recursive: true });
+	mkdirSync(cardDir, { recursive: true });
+	mkdirSync(loreDir, { recursive: true });
+	process.env.LIYUAN_CODING_AGENT_DIR = agentDir;
+	try {
+		writeFileSync(join(cardDir, "card.json"), JSON.stringify({ data: { name: "冷鹰", description: "公房里的院使", first_mes: "你来了。" } }));
+		writeFileSync(
+			join(cwd, "liyuan.config.json"),
+			JSON.stringify({ card: "cards/card.json", userName: "怀瑾", lorebooks: ["assets/lorebooks/甲书.json", "assets/lorebooks/乙书.json"] }),
+		);
+		const sharedEntry = { uid: 1, key: ["同名"], comment: "同名", content: "相同正文。", constant: true, enabled: true };
+		writeFileSync(firstLore, JSON.stringify({ entries: { a: sharedEntry } }));
+		writeFileSync(secondLore, JSON.stringify({ entries: { b: { ...sharedEntry } } }));
+		writeFileSync(cardAgentsPath(cardDir), "# 你扮演的角色：冷鹰\n公房里的院使。\n");
+		assert.equal(syncLorebookMirror(cwd).state, "written");
+
+		const firstEntryId = loadLorebookFile(firstLore)[0]?.entryId;
+		const secondEntryId = loadLorebookFile(secondLore)[0]?.entryId;
+		assert.ok(firstEntryId && secondEntryId && firstEntryId !== secondEntryId);
+		const agentsPath = cardAgentsPath(cardDir);
+		const original = readFileSync(agentsPath, "utf8");
+		const firstSection = "## 同名（世界书·甲书）\n\n相同正文。";
+		assert.ok(original.includes(firstSection));
+		const changed = original.replace(firstSection, "## 同名（世界书·甲书）\n\n甲书已修订。");
+
+		const host = { cwd, isStreaming: () => false, softRefreshConfig: async () => undefined } as never;
+		const server = createServer((req, res) => {
+			void handleApiRequest(req, res, host);
+		});
+		await new Promise<void>((resolve, reject) => {
+			server.once("error", reject);
+			server.listen(0, "127.0.0.1", resolve);
+		});
+		try {
+			const address = server.address();
+			assert.ok(address && typeof address !== "string");
+			const endpoint = `http://127.0.0.1:${address.port}/api/card-agents`;
+			const save = (content: string) =>
+				fetch(endpoint, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ content }) });
+			const contentResponse = await save(changed);
+			assert.equal(contentResponse.status, 200, await contentResponse.text());
+			assert.equal(loadLorebookFile(firstLore)[0]?.content, "甲书已修订。");
+			assert.equal(loadLorebookFile(secondLore)[0]?.content, "相同正文。");
+
+			const disabledSection = "<!--\n## 同名（世界书·甲书）\n\n甲书已修订。\n-->";
+			const disabled = readFileSync(agentsPath, "utf8").replace("## 同名（世界书·甲书）\n\n甲书已修订。", disabledSection);
+			const disableResponse = await save(disabled);
+			assert.equal(disableResponse.status, 200, await disableResponse.text());
+			const config = JSON.parse(readFileSync(join(cwd, "liyuan.config.json"), "utf8")) as { disabledLore?: string[] };
+			assert.ok(config.disabledLore?.includes(`lore:off:${firstEntryId}`));
+			const enabledById = applyDisabledLore(loadLorebookFile(firstLore), config.disabledLore);
+			const untouchedById = applyDisabledLore(loadLorebookFile(secondLore), config.disabledLore);
+			assert.equal(enabledById[0]?.enabled, false);
+			assert.equal(untouchedById[0]?.enabled, true);
+
+			const removed = readFileSync(agentsPath, "utf8").replace(disabledSection, "");
+			const deleteResponse = await save(removed);
+			assert.equal(deleteResponse.status, 200, await deleteResponse.text());
+			assert.equal(loadLorebookFile(firstLore).some((entry) => entry.entryId === firstEntryId), false);
+			assert.equal(loadLorebookFile(secondLore).some((entry) => entry.entryId === secondEntryId), true);
+			const cleanedConfig = JSON.parse(readFileSync(join(cwd, "liyuan.config.json"), "utf8")) as { disabledLore?: string[] };
+			assert.ok(!cleanedConfig.disabledLore?.includes(`lore:off:${firstEntryId}`));
+		} finally {
+			await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
+		}
+	} finally {
+		if (previousAgentDir === undefined) delete process.env.LIYUAN_CODING_AGENT_DIR;
+		else process.env.LIYUAN_CODING_AGENT_DIR = previousAgentDir;
 		rmSync(cwd, { recursive: true, force: true });
 	}
 });

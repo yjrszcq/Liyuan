@@ -1750,13 +1750,13 @@ async function syncBackFromCardPrompts(cwd: string, scope: "card" | "agents", ne
 		const expectedLore: Array<{
 			entryName: string;
 			entry: typeof allConstant[number];
-			fp: string;
+			entryId: string;
 		}> = [];
 		for (const e of allConstant) {
 			const book = bookOf(e) ?? "补充设定"; // i18n-ignore
 			const title = (e.comment || e.keys?.[0] || `条目 ${e.uid}`).trim(); // i18n-ignore
 			const entryName = uniqueEntryName(title, lorebookSourceSuffix(book), used);
-			expectedLore.push({ entryName, entry: e, fp: loreFingerprint(e.content) });
+			if (e.entryId) expectedLore.push({ entryName, entry: e, entryId: e.entryId });
 		}
 
 		const nextLoreMap = new Map(
@@ -1769,7 +1769,7 @@ async function syncBackFromCardPrompts(cwd: string, scope: "card" | "agents", ne
 			const hit = nextLoreMap.get(item.entryName);
 			if (!hit) {
 				if (prevEntryNames.has(item.entryName)) {
-					deleteLoreEntryAnywhere(cwd, loadConfig(cwd), item.fp);
+					deleteLoreEntryAnywhere(cwd, loadConfig(cwd), item.entryId);
 				}
 				continue;
 			}
@@ -1777,19 +1777,19 @@ async function syncBackFromCardPrompts(cwd: string, scope: "card" | "agents", ne
 			const prevEnabled = prevHit ? prevHit.enabled : item.entry.enabled;
 			if (hit.enabled !== prevEnabled) {
 				const curCfg = loadConfig(cwd);
-				const nextDisabled = toggleDisabledLore(curCfg.disabledLore, [item.fp], hit.enabled);
+				const nextDisabled = toggleDisabledLore(curCfg.disabledLore, [item.entryId], hit.enabled);
 				const nextCfgObj = { ...curCfg } as Record<string, unknown>;
 				if (nextDisabled.length > 0) nextCfgObj.disabledLore = nextDisabled;
 				else delete nextCfgObj.disabledLore;
 				writeJsonWithBackup(configPath(cwd), nextCfgObj);
 				if (hit.enabled) {
-					patchLoreEntryAnywhere(cwd, loadConfig(cwd), item.fp, { enabled: true });
+					patchLoreEntryAnywhere(cwd, loadConfig(cwd), item.entryId, { enabled: true });
 				}
 			}
 			const currentEscaped = prevHit ? prevHit.content.trim() : escapeEntryText(item.entry.content.trim());
 			if (hit.content.trim() !== currentEscaped) {
 				const unescaped = hit.content.replace(/^＃(\s)/gm, "#$1");
-				patchLoreEntryAnywhere(cwd, loadConfig(cwd), item.fp, { content: unescaped });
+				patchLoreEntryAnywhere(cwd, loadConfig(cwd), item.entryId, { content: unescaped });
 			}
 		}
 	}
