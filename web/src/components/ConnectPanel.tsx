@@ -673,8 +673,8 @@ export function ComposerModelSwitch({
 	const rpConfig = usePanelData(() => apiGet<{ config: RpConfigView }>("/api/config"), { cacheKey: "/api/config", watchAgent: true });
 	const { busy, run } = useAction(toast);
 	const [open, setOpen] = useState(false);
-	const [hoveredItem, setHoveredItem] = useState<AggregatedModelItem | null>(null);
-	const [mobileDetailItem, setMobileDetailItem] = useState<AggregatedModelItem | null>(null);
+	const [hoveredTarget, setHoveredTarget] = useState<{ provider: string; entryIndex: number; entryKey: string } | null>(null);
+	const [mobileDetailTarget, setMobileDetailTarget] = useState<{ provider: string; entryIndex: number; entryKey: string } | null>(null);
 	const [flyoutTop, setFlyoutTop] = useState<number>(0);
 	const wrapRef = useRef<HTMLDivElement>(null);
 	const menuRef = useRef<HTMLDivElement>(null);
@@ -701,6 +701,16 @@ export function ComposerModelSwitch({
 	}, [allItems, current, storyKey]);
 
 	const currentEntry = currentItem?.entry;
+	const resolveItem = (target: { provider: string; entryIndex: number; entryKey: string } | null) =>
+		target
+			? allItems.find(
+					(item) =>
+						item.provider === target.provider &&
+						item.entryIndex === target.entryIndex &&
+						entryKeyOf(item.entry) === target.entryKey,
+					)
+			: null;
+	const mobileDetailItem = resolveItem(mobileDetailTarget);
 
 	const liveThinking = (() => {
 		if (!current) return "off";
@@ -713,12 +723,12 @@ export function ComposerModelSwitch({
 
 	const displayModelName = currentEntry ? entryKeyOf(currentEntry) : current?.name || current?.id || t("未选择");
 	// 仅在鼠标悬停到具体模型行时才展开左侧二级浮层，默认不展开
-	const inspectTarget = hoveredItem;
+	const inspectTarget = resolveItem(hoveredTarget);
 
 	useEffect(() => {
 		if (!open) {
-			setHoveredItem(null);
-			setMobileDetailItem(null);
+			setHoveredTarget(null);
+			setMobileDetailTarget(null);
 			return;
 		}
 		const onDocDown = (e: MouseEvent) => {
@@ -744,7 +754,7 @@ export function ComposerModelSwitch({
 	};
 
 	const handleRowHover = (it: AggregatedModelItem, targetEl: HTMLElement) => {
-		setHoveredItem(it);
+		setHoveredTarget({ provider: it.provider, entryIndex: it.entryIndex, entryKey: entryKeyOf(it.entry) });
 		const menuEl = menuRef.current;
 		if (!menuEl) return;
 		const menuRect = menuEl.getBoundingClientRect();
@@ -869,7 +879,7 @@ export function ComposerModelSwitch({
 						className="wb-model-popover-shell"
 						role="dialog"
 						aria-label={t("切换模型")}
-						onMouseLeave={() => setHoveredItem(null)}
+						onMouseLeave={() => setHoveredTarget(null)}
 					>
 						{mobileDetailItem ? (
 							<div className="wb-model-mobile-detail">
@@ -877,7 +887,7 @@ export function ComposerModelSwitch({
 									<button
 										type="button"
 										className="wb-model-mobile-back"
-										onClick={() => setMobileDetailItem(null)}
+										onClick={() => setMobileDetailTarget(null)}
 									>
 										<IconChevronLeft size={16} />
 										<span>{t("返回模型列表")}</span>
@@ -1021,7 +1031,7 @@ export function ComposerModelSwitch({
 															aria-label={t("配置此模型参数与思考档")}
 															onClick={(e) => {
 																e.stopPropagation();
-																setMobileDetailItem(it);
+																setMobileDetailTarget({ provider: it.provider, entryIndex: it.entryIndex, entryKey: entryKeyOf(it.entry) });
 															}}
 														>
 															<IconSettings size={13} />
@@ -1032,7 +1042,7 @@ export function ComposerModelSwitch({
 										)}
 									</div>
 
-									<div className="wb-model-foot" onMouseEnter={() => setHoveredItem(null)}>
+									<div className="wb-model-foot" onMouseEnter={() => setHoveredTarget(null)}>
 										<button
 											type="button"
 											className="wb-model-config-btn"
@@ -1066,9 +1076,9 @@ export function ConnectEditorPane({
 	onClose: () => void;
 	toast: (level: "info" | "warning" | "error", text: string) => void;
 }) {
-	const modelsData = usePanelData(() => apiGet<ModelsResponse>("/api/models"), { cacheKey: "/api/models" });
-	const agentCfg = usePanelData(() => apiGet<AgentConfigResponse>("/api/agent-config"), { cacheKey: "/api/agent-config" });
-	const rpConfig = usePanelData(() => apiGet<{ config: RpConfigView }>("/api/config"), { cacheKey: "/api/config" });
+	const modelsData = usePanelData(() => apiGet<ModelsResponse>("/api/models"), { cacheKey: "/api/models", watchAgent: true });
+	const agentCfg = usePanelData(() => apiGet<AgentConfigResponse>("/api/agent-config"), { cacheKey: "/api/agent-config", watchAgent: true });
+	const rpConfig = usePanelData(() => apiGet<{ config: RpConfigView }>("/api/config"), { cacheKey: "/api/config", watchAgent: true });
 	const { busy, run } = useAction(toast);
 
 	const allModels = modelsData.data?.models ?? [];
@@ -1091,29 +1101,43 @@ export function ConnectEditorPane({
 	const [jsonOverride, setJsonOverride] = useState<string | null>(null);
 	const [fullFileText, setFullFileText] = useState<string>("");
 	const [fullFileDirty, setFullFileDirty] = useState(false);
+	const [draftDirty, setDraftDirty] = useState(false);
+	const targetKey = target.kind === "edit" ? `edit:${target.id}` : target.kind;
+	const previousTargetKey = useRef(targetKey);
 
 	useEffect(() => {
-		if (target.kind === "file") {
-			setFullFileText(agentCfg.data?.text ?? `${pretty(activeConfig)}\n`);
+		const targetChanged = previousTargetKey.current !== targetKey;
+		if (targetChanged) {
+			previousTargetKey.current = targetKey;
+			setDraftDirty(false);
 			setFullFileDirty(false);
+		}
+		if (target.kind === "file") {
+			if (targetChanged || !fullFileDirty) {
+				setFullFileText(agentCfg.data?.text ?? `${pretty(activeConfig)}\n`);
+				setFullFileDirty(false);
+			}
 			return;
 		}
 		if (target.kind === "model") return;
+		if (!targetChanged && draftDirty) return;
 		if (target.kind === "edit") {
 			setDraft(draftFromProvider(target.id, activeConfig.providers?.[target.id]));
 		} else {
 			setDraft(emptyDraft());
 		}
+		setDraftDirty(false);
 		setProbe(null);
 		setDiscovered([]);
 		setShowAddModel(false);
 		setNewModelId("");
 		setJsonOverride(null);
 		// eslint-disable-next-line react-hooks/exhaustive-deps
-	}, [target.kind, target.kind === "edit" ? target.id : "", agentCfg.data?.text]);
+	}, [targetKey, agentCfg.data?.text, draftDirty, fullFileDirty]);
 
 	const patchDraft = (p: Partial<Draft>) => {
 		setJsonOverride(null);
+		setDraftDirty(true);
 		setDraft((d) => ({ ...d, ...p }));
 	};
 
@@ -1227,6 +1251,7 @@ export function ConnectEditorPane({
 		try {
 			const { draft: next } = parseConfigToDraft(jsonOverride);
 			setDraft(next);
+			setDraftDirty(true);
 			setJsonOverride(null);
 			toast("info", t("已从 JSON 写回表单"));
 		} catch (e) {
@@ -1821,9 +1846,9 @@ export function ConnectPanel({
 	editorTarget?: ConnectEditTarget | null;
 	onChangeEditorTarget?: (next: ConnectEditTarget | null) => void;
 }) {
-	const modelsData = usePanelData(() => apiGet<ModelsResponse>("/api/models"), { cacheKey: "/api/models" });
-	const agentCfg = usePanelData(() => apiGet<AgentConfigResponse>("/api/agent-config"), { cacheKey: "/api/agent-config" });
-	const rpConfig = usePanelData(() => apiGet<{ config: RpConfigView }>("/api/config"), { cacheKey: "/api/config" });
+	const modelsData = usePanelData(() => apiGet<ModelsResponse>("/api/models"), { cacheKey: "/api/models", watchAgent: true });
+	const agentCfg = usePanelData(() => apiGet<AgentConfigResponse>("/api/agent-config"), { cacheKey: "/api/agent-config", watchAgent: true });
+	const rpConfig = usePanelData(() => apiGet<{ config: RpConfigView }>("/api/config"), { cacheKey: "/api/config", watchAgent: true });
 	const { busy, run } = useAction(toast);
 	const [query, setQuery] = useState("");
 	const [localTarget, setLocalTarget] = useState<ConnectEditTarget | null>(null);

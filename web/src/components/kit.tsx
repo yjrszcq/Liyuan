@@ -73,9 +73,9 @@ export interface PanelData<T> {
  * - **打开面板时缓存新鲜就直接用，一个请求都不发**：绝大多数数据在两次打开之间没变，
  *   而每次重拉都是一整个 RTT + 整份体积（预设 273KB / 卡皮肤 140KB），慢链路上就是「总在加载」。
  *   需要真数据的三条路径都仍强制走网络，所以「刷新」不会假成功：
- *     · 右上角刷新 → App 先 apiGetCacheClearForPanel 清缓存再 remount ⇒ peek 必 miss
- *     · 面板内 reload() → tick 递增，不算挂载
- *     · agent 每轮结束 → App 清整表 GET 缓存（服务端的写客户端看不见），watchAgent 面板另有立即重拉
+ *     · 右上角刷新 → App 清对应缓存并 bump，watchAgent 面板立即重拉
+ *     · 面板内 reload() → tick 递增，强制绕过 GET 缓存
+ *     · agent 每轮结束 → App 清整表 GET 缓存，watchAgent 面板立即重拉
  */
 export function usePanelData<T>(
 	loader: () => Promise<T>,
