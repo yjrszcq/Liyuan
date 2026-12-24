@@ -14,8 +14,10 @@ test("场记提示词：只按本轮正文中的物理在场证据修正角色�
 		charName: "Daenerys",
 		userName: "我",
 	});
-	assert.ok(systemPrompt.includes("本轮正文明确描写已知角色物理身处当前场景"));
+	assert.ok(systemPrompt.includes("只有本轮正文明确描写该角色物理身处场景、现场行动或当面对话，才可据此记为在场"));
+	assert.ok(systemPrompt.includes("角色在当前地点时用空字符串"));
 	assert.ok(systemPrompt.includes("仅被提及、回忆、远程传讯或明确在别处的人不因此判为在场"));
+	assert.ok(systemPrompt.includes("time 简洁记录剧情时间，location 只写场所名"));
 });
 
 test("场记提示词：只记账，不含连续性审查", () => {
@@ -53,6 +55,18 @@ test("场记输出解析：只取 patch，丢弃审查字段", () => {
 	assert.ok(malformed);
 	assert.deepEqual(malformed.patch, {}, "非对象 patch 应回退为空");
 	assert.deepEqual(malformed.warnings, []);
+});
+
+test("场记输出解析：场记 flags 只规范化精确的冒号布尔值并保留自由文本", () => {
+	const hit = parseScribeResult('{"patch":{"flags":{"promise":": true","weather":"false","note":": true, but uncertain","colon":":false-ish","remove":null}}}');
+	assert.ok(hit);
+	assert.deepEqual(hit.patch.flags, {
+		promise: "true",
+		weather: "false",
+		note: ": true, but uncertain",
+		colon: ":false-ish",
+		remove: null,
+	});
 });
 
 test("场记输出解析：unasked_turn 即使返回也丢弃", () => {

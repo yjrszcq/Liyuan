@@ -331,12 +331,13 @@ export function takeAgentMergeLog(): string[] {
 }
 
 /**
- * 播种两个全局提示词槽位（刀1 立位 / 2026-09-08 重构定形）：
+ * 播种全局提示词槽位（刀1 立位 / 2026-09-08 重构定形）：
  * - SYSTEM.md：**环境底座**，pi 形状的最小基线（一句身份＋工作区事实），不规定行为
  * - APPEND_SYSTEM.md：**扮演定义的默认值**（一拍/稿纸/检索/岔口）——「梨园是谁、怎么演」
  *   是用户的选择（沉浸式扮演 vs 全局 agent），住可编辑的追加槽，不进 harness 底座
+ * - 写作、旁路助手与场记维护规则（AGENT_APPEND_SYSTEM.md / BTW_APPEND_SYSTEM.md / SCRIBE_APPEND_SYSTEM.md）同样只在缺失时播种
  *
- * 两个都只在缺失时播种：改过就是用户的。删除 SYSTEM.md ⇒ pi 回落 coding 基座，
+ * 全局槽位只在缺失时播种：改过就是用户的。删除 SYSTEM.md ⇒ pi 回落 coding 基座，
  * roleplay 扩展退随包底座并每拍告警（刀1 语义不变）。
  *
  * 一次性迁移：刀1 版把扮演定义错放在 SYSTEM.md 里（越权，用户 2026-09-08 定性）。
@@ -408,6 +409,12 @@ export function seedStageSystemPrompt(cwd: string, agentDir: string): void {
 		if (!existsSync(btwAppendTarget) && existsSync(shipped("BTW_APPEND_SYSTEM.md"))) {
 			copyFileSync(shipped("BTW_APPEND_SYSTEM.md"), btwAppendTarget);
 			lastAgentMergeLog.push(`已播种旁路助手定义默认值 BTW_APPEND_SYSTEM.md → ${btwAppendTarget}`);
+		}
+
+		const scribeAppendTarget = join(agentDir, "SCRIBE_APPEND_SYSTEM.md");
+		if (!existsSync(scribeAppendTarget) && existsSync(shipped("SCRIBE_APPEND_SYSTEM.md"))) {
+			copyFileSync(shipped("SCRIBE_APPEND_SYSTEM.md"), scribeAppendTarget);
+			lastAgentMergeLog.push(`已播种场记维护规则默认值 SCRIBE_APPEND_SYSTEM.md → ${scribeAppendTarget}`);
 		}
 	} catch (err) {
 		console.error(`[liyuan] 播种提示词槽位失败：${err instanceof Error ? err.message : String(err)}`);

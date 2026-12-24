@@ -15,6 +15,8 @@ import {
 import { agentHistory } from "../src/stage/discussion.ts";
 import { STORY_CHECKPOINT_TYPE, StoryHistory, storyDirectory } from "../src/stage/story-history.ts";
 import { extractZipFile } from "../src/ziplite.ts";
+import { chatExportTurnsFromWire } from "../server/chat-export.ts";
+import { toWireHistory } from "../server/wire.ts";
 
 describe("novel-export & user manuscript checkpoint replay", () => {
 	it("normalizes external .txt/.md filenames into valid .md chapter names", () => {
@@ -67,6 +69,60 @@ describe("novel-export & user manuscript checkpoint replay", () => {
 		}
 	});
 
+	it("maps actual wire history into reading turns without thinking, backstage, authoring, or tool content", () => {
+		const wire = toWireHistory([
+			{ role: "custom", customType: "rp-greeting", content: [{ type: "text", text: "开场白" }] },
+			{ role: "user", content: [{ type: "text", text: "你好" }] },
+			{
+				role: "assistant",
+				content: [
+					{ type: "thinking", thinking: "独立思考不得导出" },
+					{ type: "text", text: "正文保留\n\n<status>状态块</status>" },
+				],
+				details: { rpTimeline: [{ kind: "thinking", text: "时间线思考" }, { kind: "tool", activities: [] }, { kind: "text", text: "时间线正文重复" }] },
+			},
+			{ role: "user", content: [{ type: "text", text: "// 后台提示" }] },
+			{ role: "assistant", content: [{ type: "text", text: "后台回复不导出" }] },
+			{ role: "assistant", content: [{ type: "toolCall", id: "t1", name: "x", arguments: {} }] },
+			{ role: "assistant", content: [{ type: "thinking", thinking: "仅思考，不导出" }] },
+		], { userName: "", charName: "" }, { skin: null });
+		const turns = chatExportTurnsFromWire(wire, { userName: "", charName: "" }, "你");
+		assert.deepEqual(turns, [
+			{ floor: 1, role: "assistant", speaker: "AI", text: "开场白" },
+			{ floor: 2, role: "user", speaker: "你", text: "你好" },
+			{ floor: 3, role: "assistant", speaker: "AI", text: "正文保留\n\n状态块" },
+		]);
+		for (const format of ["html", "txt", "md"] as const) {
+			const exported = exportChatTranscript({ title: "对话", charName: "AI", userName: "你", turns, format, lang: "zh" });
+			const body = exported.data.toString("utf8");
+			assert.ok(body.indexOf("开场白") < body.indexOf("你好"));
+			assert.ok(body.indexOf("你好") < body.indexOf("正文保留"));
+			assert.doesNotMatch(body, /独立思考不得导出|时间线思考|后台提示|后台回复不导出|仅思考，不导出/);
+		}
+	});
+
+	it("excludes synthetic placeholders while retaining real text in the same turn", () => {
+		const names = { userName: "旅人", charName: "沈砚" };
+		for (const message of [
+			{ role: "assistant", stopReason: "aborted", content: [] },
+			{ role: "assistant", stopReason: "aborted", content: [{ type: "thinking", thinking: "仅思考" }] },
+			{ role: "assistant", content: [{ type: "text", text: "<thinking>脚手架原文</thinking>" }] },
+		]) {
+			const wire = toWireHistory([message], names);
+			assert.equal(wire[0]?.placeholder, true);
+			assert.deepEqual(chatExportTurnsFromWire(wire, names, "你"), []);
+			const merged = toWireHistory([message, { role: "assistant", content: "真实正文" }], names);
+			assert.deepEqual(chatExportTurnsFromWire(merged, names, "你"), [
+				{ floor: 1, role: "assistant", speaker: "沈砚", text: "真实正文" },
+			]);
+		}
+	});
+
+	it("maps an empty wire history to no reading turns", () => {
+		assert.deepEqual(chatExportTurnsFromWire([], { userName: "旅人", charName: "沈砚" }, "你"), []);
+	});
+
+	
 	it("exports roleplay chat transcript into standalone offline html with floor TOC", () => {
 		const out = exportChatTranscript({
 			title: "长安夜话",

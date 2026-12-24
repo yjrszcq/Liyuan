@@ -74,6 +74,16 @@ test("formatTailStart：标签/围栏取更早者；都没有 → -1", () => {
 	assert.equal(formatTailStart("没有任何格式内容"), -1);
 });
 
+test("mergeFinalText：最终回复保留纯文本、多语言及混合格式尾块，工具过程仍过滤", () => {
+	const draft = "她合上了书。";
+	for (const footer of ["СТАТУС САСКЕ:\nВода: 3", "状态\n饮水 3", "<status>饮水 3</status>", "```\n饮水 3\n```", "说明\n<status>饮水 3</status>\n食物 2"]) {
+		assert.equal(mergeFinalText(draft, `我要先查资料。\n${footer}`, footer), `${draft}\n\n${footer}`);
+	}
+	const terminal = `<thinking>私有推演</thinking>\n${draft}\n\nСТАТУС: 3`;
+	assert.equal(mergeFinalText(draft, terminal, terminal), `${draft}\n\nСТАТУС: 3`);
+	assert.equal(mergeFinalText(draft, draft, draft), draft);
+});
+
 // ---------- ①b 逐字相同格式块去重（8/10 实弹：双指令源下状态栏输出两遍） ----------
 
 test("dedupeIdenticalBlocks：完全相同的重复块删除，内容有差异的块保留", () => {
@@ -159,13 +169,15 @@ test("mergeFinalText：尾巴里裸重述整段正文 → 只留格式块，正�
 		"",
 		"<options>\n下一步行动建议:\n - 【应下邀约】\n</options>",
 	].join("\n");
-	const merged = mergeFinalText(draft, tail);
-
-	assert.ok(merged.startsWith(draft), "正文以稿件为准");
-	assert.equal((merged.match(/我抬起头，看向他。/g) ?? []).length, 1, "正文不重复（旧口径是 2 遍）");
-	assert.ok(merged.includes("<time_format>"), "时间栏保留");
-	assert.ok(merged.includes("<options>"), "选项栏保留");
-	assert.ok(merged.includes("雀语咖啡馆"), "格式块内容完整");
+	for (const terminal of [undefined, `${tail}\n\nСТАТУС: Вода 3`]) {
+		const merged = mergeFinalText(draft, terminal ?? tail, terminal);
+		assert.ok(merged.startsWith(draft), "正文以稿件为准");
+		assert.equal((merged.match(/我抬起头，看向他。/g) ?? []).length, 1, "正文不重复（旧口径是 2 遍）");
+		assert.ok(merged.includes("<time_format>"), "时间栏保留");
+		assert.ok(merged.includes("<options>"), "选项栏保留");
+		assert.ok(merged.includes("雀语咖啡馆"), "格式块内容完整");
+		if (terminal) assert.ok(merged.includes("СТАТУС: Вода 3"), "普通文本尾块保留");
+	}
 });
 
 test("mergeFinalText：自闭合格式标签（占位符）仍保留", () => {

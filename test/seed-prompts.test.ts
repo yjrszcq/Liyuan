@@ -18,6 +18,8 @@ const makeEnv = () => {
 	copyFileSync(join(repoRoot, "assets", "APPEND_SYSTEM.md"), join(root, "assets", "APPEND_SYSTEM.md"));
 	copyFileSync(join(repoRoot, "assets", "AGENT_APPEND_SYSTEM.md"), join(root, "assets", "AGENT_APPEND_SYSTEM.md"));
 	copyFileSync(join(repoRoot, "assets", "BTW_APPEND_SYSTEM.md"), join(root, "assets", "BTW_APPEND_SYSTEM.md"));
+	copyFileSync(join(repoRoot, "assets", "SCRIBE_APPEND_SYSTEM.md"), join(root, "assets", "SCRIBE_APPEND_SYSTEM.md"));
+	copyFileSync(join(repoRoot, "assets", "SCRIBE_APPEND_SYSTEM.en.md"), join(root, "assets", "SCRIBE_APPEND_SYSTEM.en.md"));
 	const agentDir = join(root, "agent");
 	return { root, agentDir };
 };
@@ -114,6 +116,21 @@ test("旁路助手追加槽：全新环境播种 BTW_APPEND_SYSTEM.md；用户�
 		writeFileSync(join(agentDir, "BTW_APPEND_SYSTEM.md"), "毒舌副编剧风格。", "utf8");
 		seedStageSystemPrompt(root, agentDir);
 		assert.equal(readFileSync(join(agentDir, "BTW_APPEND_SYSTEM.md"), "utf8"), "毒舌副编剧风格。");
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test("场记维护规则：首播种并保留已有 SCRIBE_APPEND_SYSTEM.md", () => {
+	const { root, agentDir } = makeEnv();
+	try {
+		seedStageSystemPrompt(root, agentDir);
+		const seededPath = join(agentDir, "SCRIBE_APPEND_SYSTEM.md");
+		const seeded = readFileSync(seededPath, "utf8");
+		assert.ok(seeded.includes("plot_threads"));
+		writeFileSync(seededPath, "用户的场记规则。", "utf8");
+		seedStageSystemPrompt(root, agentDir);
+		assert.equal(readFileSync(seededPath, "utf8"), "用户的场记规则。");
 	} finally {
 		rmSync(root, { recursive: true, force: true });
 	}

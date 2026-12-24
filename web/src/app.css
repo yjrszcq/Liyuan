@@ -15808,4 +15808,31 @@ html[data-has-wallpaper="true"] .composer-box {
 	max-width: 260px;
 }
 
+.turn-diagnostics {
+	margin-top: 12px;
+	color: var(--text-soft);
+	font-size: 12px;
+	line-height: 1.6;
+}
+.turn-diagnostics summary { cursor: pointer; }
+.turn-diagnostics p { margin: 8px 0; }
+.turn-diagnostic-metrics {
+	display: grid;
+	grid-template-columns: max-content minmax(0, 1fr);
+	gap: 4px 12px;
+	margin: 10px 0;
+}
+.turn-diagnostic-metrics dt { color: var(--text-faint); }
+.turn-diagnostic-metrics dd { margin: 0; overflow-wrap: anywhere; }
+.lore-diagnostic-scroll { max-height: 320px; overflow: auto; margin-top: 8px; }
+.lore-diagnostic-scroll table { width: 100%; border-collapse: collapse; text-align: left; }
+.lore-diagnostic-scroll th, .lore-diagnostic-scroll td {
+	padding: 6px 8px;
+	border-bottom: 1px solid var(--hairline);
+	vertical-align: top;
+}
+.lore-diagnostic-scroll th { white-space: nowrap; }
+.lore-diagnostic-scroll td { overflow-wrap: anywhere; }
+.lore-diagnostic-scroll small { display: block; color: var(--text-faint); }
+
 

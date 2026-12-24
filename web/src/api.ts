@@ -570,11 +570,12 @@ export interface PresetBlocksResponse {
 	blocks: Array<PresetBlockView & { content?: string }>;
 }
 
-/** 用户提示词：SYSTEM.md（全局系统提示词）+ 全局追加三份（扮演 APPEND_SYSTEM.md / 写作模式 AGENT_APPEND_SYSTEM.md）+ 这张卡的 APPEND_SYSTEM.md */
+/** 用户提示词：全局系统与追加槽、场记维护槽，以及当前卡的提示词。 */
 export interface RulesResponse {
 	global: { content: string; path: string };
 	agent: { content: string; path: string };
 	btw?: { content: string; path: string };
+	scribe: { content: string; path: string };
 	card: { content: string; path: string; cardName: string };
 	system: { content: string; path: string };
 }

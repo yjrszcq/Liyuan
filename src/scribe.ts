@@ -38,6 +38,8 @@ interface ScribePromptInput {
 	 * 与 mvu 是同一件事换个主人：那棵是卡的树，这些是梨园自己面板的树。
 	 */
 	panels?: Array<{ name: string; tree: MvuTree }>;
+	/** User-maintained rules appended before the fixed JSON output contract. */
+	maintenanceRules?: string;
 	reconcile?: boolean;
 }
 
@@ -77,6 +79,11 @@ export function buildScribeTurnPrompt(input: ScribePromptInput): { systemPrompt:
 		: knownCharacters.length
 			? `名字必须使用账本中已有的写法（当前已有：${knownCharacters.join("、")}；用户角色「${userName}」）`
 			: `用户角色写作「${userName}」`;
+	const maintenanceSection = input.maintenanceRules?.trim()
+		? en
+			? `\n\n[User-maintained scribe rules]\n${input.maintenanceRules.trim()}`
+			: `\n\n【用户维护的场记规则】\n${input.maintenanceRules.trim()}`
+		: "";
 
 	// MVU 段：仅 MVU 卡追加。非 MVU 卡两处均为空串 → prompt 与旧版逐字一致（守回归）。
 	const mvuSystemSection = mvu
@@ -120,23 +127,23 @@ There are also ${panels.length} display panel(s) with data trees (their layout i
 Output field:
 "patch": durable changes extracted from this turn. Field semantics:
 - "time" / "location": string, full replacement. Always update time when in-story time advances (nightfall, next morning, days later).
-- "characters": { "name": { "affinity"?, "status"?, "notes"?, "at"? } }, merged per field. affinity is an integer -100..100 toward ${userName}, adjusted in small steps (usually ±1..10) from the current ledger value. Set "at" ONLY when the character is not at the current location; leave "" when present in the current scene. ${nameGuide}; create a new entry only for newly introduced characters using their in-story name — do not add work/scenario titles (such as "${charName}" if it is not a person's name) as characters.
+- "characters": { "name": { "affinity"?, "status"?, "notes"?, "at"? } }, merged per field. affinity is an integer -100..100 toward ${userName}, adjusted in small steps (usually ±1..10) from the current ledger value. Set "at" to the actual place only when the character is elsewhere; use "" when they are physically present at the current location. Infer presence only from this turn's direct physical action or face-to-face dialogue, not mentions, memories, or remote contact. ${nameGuide}; create a new entry only for newly introduced characters using their in-story name — do not add work/scenario titles (such as "${charName}" if it is not a person's name) as characters.
 - "inventory": string array, full replacement — provide the full updated list only when ownership changes, noting who holds each item (e.g. "Brass pocket watch (held by ${userName})").
-- "flags": key-value map, merged by key (string values).
-- "plot_threads": string array, full replacement — provide the full list when adding or resolving plot threads.
-Notes: record negative outcomes too (rejected gift -> item stays with original owner; broken promise -> record in flags); add new promises, appointments, and foreshadowing to plot_threads; omit unchanged fields from patch; if nothing changed at all, set "patch" to {}.${mvuSystemSection}${panelSystemSection}
+- "flags": key-value map, merged by key (string values; null deletes a key). Reuse stable existing keys when updating a fact; values may be arbitrary free text.
+- "plot_threads": string array, full replacement — provide the complete current list when adding, changing, or resolving threads.
+Notes: record negative outcomes too (rejected gift -> item stays with original owner; broken promise -> record in flags); add new promises, appointments, and foreshadowing to plot_threads; omit unchanged fields from patch; if nothing changed at all, set "patch" to {}.${mvuSystemSection}${panelSystemSection}${maintenanceSection}
 
 Output ONLY a JSON object, e.g. {"patch":{...}${mvu ? `,"mvu_patch":{...}` : ""}${panels.length ? `,"panel_patch":{...}` : ""}} or {"patch":{}${mvu ? `,"mvu_patch":{}` : ""}${panels.length ? `,"panel_patch":{}` : ""}}. Do not output warnings or any other text.${reconcileInstruction}`
 		: `你是一场角色扮演的场记。阅读【当前账本】与【本轮对话】，只做一件事：输出 JSON，更新需要记账的持久变化。
 
 输出唯一字段：
 "patch"：从本轮对话中提取需要记账的持久变化。字段语义：
-- "time" / "location"：字符串，整体替换。剧内时间推移（入夜、次日清晨、数日后）必须更新 time。
-- "characters"：{ "名字": { "affinity"?, "status"?, "notes"?, "at"? } }，按字段合并。affinity 为 -100..100 的对${userName}态度值，基于账本当前值小步调整（通常 ±1~10）。at 是该角色此刻所在地，写法与本轮确定的 location 一致；明确离开当前场景的人写实际去处。对本轮正文明确描写已知角色物理身处当前场景、在现场行动或当面对话的，若 at 缺失或不同于本轮 location，必须把 at 写为当前 location；仅被提及、回忆、远程传讯或明确在别处的人不因此判为在场。at 已一致时无需重复输出；不要仅凭账本中的旧 at 推断其离场。${nameGuide}；只有全新出场的人物才建新条目，键用正文中的人名——不要把作品/剧本标题（如「${charName}」这类非人名）当作角色。
+- "time" / "location"：字符串，整体替换。剧内时间推移（入夜、次日清晨、数日后）必须更新 time。time 简洁记录剧情时间，location 只写场所名，细节放入相关角色 status。
+- "characters"：{ "名字": { "affinity"?, "status"?, "notes"?, "at"? } }，按字段合并。affinity 为 -100..100 的对${userName}态度值，基于账本当前值小步调整（通常 ±1~10）。at 仅在角色确实不在当前地点时写其实际去处；角色在当前地点时用空字符串 ""。只有本轮正文明确描写该角色物理身处场景、现场行动或当面对话，才可据此记为在场；仅被提及、回忆、远程传讯或明确在别处的人不因此判为在场。不要仅凭账本中的旧 at 推断其离场。${nameGuide}；只有全新出场的人物才建新条目，键用正文中的人名——不要把作品/剧本标题（如「${charName}」这类非人名）当作角色。
 - "inventory"：字符串数组，整体替换——只在物品归属变化时给出变化后的完整清单，条目注明归属（如「黄铜怀表（${userName}持有）」）。
-- "flags"：键值对，按键合并（值为字符串）。
-- "plot_threads"：字符串数组，整体替换——新增或了结剧情线时给出完整清单。
-要点：否定性事件也要记账（赠礼被拒→物品仍在原主处；承诺被收回→记入 flags）；新的承诺、约定、伏笔进 plot_threads；没有变化的字段不要出现在 patch 中；完全无变化则 "patch" 为 {}。${mvuSystemSection}${panelSystemSection}
+- "flags"：字符串键值映射，按键合并，值必须是字符串，null 删除对应键。更新已知事实时沿用稳定的既有键，值可写任意自由文本。
+- "plot_threads"：字符串数组，整体替换——新增、变更或了结剧情线时给出完整的当前未完成清单。
+要点：否定性事件也要记账（赠礼被拒→物品仍在原主处；承诺被收回→记入 flags）；新的承诺、约定、伏笔进 plot_threads；没有变化的字段不要出现在 patch 中；完全无变化则 "patch" 为 {}。${mvuSystemSection}${panelSystemSection}${maintenanceSection}
 
 只输出 JSON 对象，例如 {"patch":{...}${mvu ? `,"mvu_patch":{...}` : ""}${panels.length ? `,"panel_patch":{...}` : ""}} 或 {"patch":{}${mvu ? `,"mvu_patch":{}` : ""}${panels.length ? `,"panel_patch":{}` : ""}}。不要输出 warnings、不要输出其他文字。${reconcileInstruction}`;
 
@@ -239,10 +246,11 @@ export function parseScribeResult(text: string): ScribeResult | null {
 		try {
 			const obj = JSON.parse(t.slice(start, end + 1)) as Record<string, unknown>;
 			if (obj && typeof obj === "object" && !Array.isArray(obj)) {
-				const patch =
+				const rawPatch =
 					obj.patch && typeof obj.patch === "object" && !Array.isArray(obj.patch)
 						? (obj.patch as Record<string, unknown>)
 						: {};
+				const patch = normalizeScribeFlagValues(rawPatch);
 				const mvuPatch =
 						obj.mvu_patch && typeof obj.mvu_patch === "object" && !Array.isArray(obj.mvu_patch)
 							? (obj.mvu_patch as Record<string, unknown>)
@@ -276,6 +284,26 @@ export function parseScribeResult(text: string): ScribeResult | null {
 		idx = start + 1;
 	}
 	return null;
+}
+
+/** Normalize only the exact malformed boolean strings produced in scribe flags. */
+function normalizeScribeFlagValues(patch: Record<string, unknown>): Record<string, unknown> {
+	const flags = patch.flags;
+	if (!flags || typeof flags !== "object" || Array.isArray(flags)) return patch;
+	let changed = false;
+	const normalized: Record<string, unknown> = {};
+	for (const [key, value] of Object.entries(flags as Record<string, unknown>)) {
+		if (typeof value === "string") {
+			const match = /^: *(true|false)$/.exec(value);
+			if (match) {
+				normalized[key] = match[1];
+				changed = true;
+				continue;
+			}
+		}
+		normalized[key] = value;
+	}
+	return changed ? { ...patch, flags: normalized } : patch;
 }
 
 // ---------- 世界书中文别名（修复：专有名词中译后英文关键词地板失效） ----------

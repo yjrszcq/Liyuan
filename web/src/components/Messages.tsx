@@ -17,6 +17,7 @@ import { lineDiff } from "../diff.ts";
 import { estimateTokens, formatTokenCount, type TurnSegment } from "../timeline.ts";
 import { HtmlFrame } from "./HtmlFrame.tsx";
 import { MermaidBlock } from "./MermaidBlock.tsx";
+import { TurnDiagnostics } from "./TurnDiagnostics.tsx";
 import { t } from "../i18n/index.ts";
 
 /** 一档卡皮肤：显示向规则 + 宏名（Task 7 由 App 注入） */
@@ -56,6 +57,14 @@ export function ZoomImg({ src, alt, title }: { src: string; alt: string; title?:
 			)}
 		</>
 	);
+}
+
+function completionLabel(msg: WireMsg): string {
+	return msg.stopReason === "length" ? t("达到输出上限") : msg.stopReason === "error" ? t("生成失败") : t("已停止");
+}
+
+function completionTitle(msg: WireMsg): string {
+	return msg.errorMessage || (msg.stopReason === "length" ? t("模型输出已截断，已保存生成内容，可继续或重新生成") : t("生成被中断；发送「继续」可接着写"));
 }
 
 /** 本地消息：wire 消息 + 客户端挂载的当轮过程活动（v0 不持久化，刷新即失） */
@@ -788,7 +797,7 @@ export function Bubble({
 			<div className="msg msg-authoring" data-floor={floor !== undefined ? String(floor) : undefined}>
 				<div className="msg-head">
 					<span className="msg-name">{msg.mode === "agent" ? "agent" : t("工作")}</span>
-					{msg.unfinished && <span className="chip chip-unfinished">{t("已停止")}</span>}
+					{msg.unfinished && <span className="chip chip-unfinished" title={completionTitle(msg)}>{completionLabel(msg)}</span>}
 					{floor !== undefined && <span className="floor">#{floor}</span>}
 				</div>
 				{msg.segments?.length || msg.timeline?.length ? (
@@ -799,6 +808,7 @@ export function Bubble({
 						<Paragraphs text={msg.text} />
 					</>
 				)}
+				{msg.diagnostics && <TurnDiagnostics data={msg.diagnostics} />}
 				{hasActions && (
 					<div className="msg-actions">
 						{onReroll && (
@@ -906,8 +916,8 @@ export function Bubble({
 					{msg.mode === "authoring" && <span className="chip">{t("工作")}</span>}
 					{msg.channel === "greeting" && <span className="chip">{t("开场白")}</span>}
 					{!isUser && msg.unfinished && (
-						<span className="chip chip-unfinished" title={t("生成被中断；发送「继续」可接着写")}>
-							{t("未完成")}
+						<span className="chip chip-unfinished" title={completionTitle(msg)}>
+							{completionLabel(msg)}
 						</span>
 					)}
 					{editing && <span className="chip chip-edit">{t("编辑中")}</span>}
@@ -980,6 +990,8 @@ export function Bubble({
 							)}
 						</div>
 					)}
+					{stage && msg.unfinished && <span className="chip chip-unfinished" title={completionTitle(msg)}>{completionLabel(msg)}</span>}
+					{msg.diagnostics && <TurnDiagnostics data={msg.diagnostics} />}
 					{/* 时间线态的工具步骤已内联在各自发生位置，不再末端重挂一份 */}
 					{!timeline && msg.activities && msg.activities.length > 0 && <ActivityBar activities={msg.activities} />}
 					{(onReroll || onEdit || onRewind || onDelete || onCopy || onStore || onTts || greetingSwitch || swipe) && (

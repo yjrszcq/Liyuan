@@ -28,6 +28,7 @@ export type { ConversationMode };
 import { applyDraftOps, type DraftMsgLike } from "../src/draft.ts";
 import type { RpPanel } from "../src/panels.ts";
 import type { WorldState } from "../src/types.ts";
+import type { TurnDiagnostics } from "../src/stage/turn-diagnostics.ts";
 
 export type { DisplaySkin };
 export type { AuthorScript };
@@ -109,6 +110,10 @@ export interface WireMsg {
 	rawText?: string;
 	/** 模型思维链（原始输出，UI 折叠呈现；无则缺省） */
 	thinking?: string;
+	/** Display-only placeholder used when no visible body was received. */
+	placeholder?: boolean;
+	/** Persisted display-only generation and worldbook metadata. */
+	diagnostics?: TurnDiagnostics;
 	/**
 	 * 回合时间线：思考 / 工具 / 正文按**发生顺序**排列（引擎经 details.rpTimeline 落树）。
 	 * 有此字段时前端按时序依次渲染，取代「思考恒在顶、正文恒在底」的三分区布局。
@@ -119,6 +124,9 @@ export interface WireMsg {
 	 * 须上屏并进入 hello 重放，以便「停后可见 / 继续写」。
 	 */
 	unfinished?: boolean;
+	/** Provider completion reason for incomplete replies, preserved across replay. */
+	stopReason?: string;
+	errorMessage?: string;
 	/** user 消息专用：带场外标记（//、（）包裹），该轮助手回复走 backstage 通道 */
 	backstage?: boolean;
 	/** image / audio / video 通道：资源地址（http(s) 或本服务 /media/ · /audio/） */
@@ -433,6 +441,7 @@ interface MsgLike {
 	isError?: unknown;
 	/** assistant 停止原因：aborted = 用户中断，半截稿须可上屏 */
 	stopReason?: unknown;
+	errorMessage?: unknown;
 }
 
 /** show_image 工具结果 → image 消息（图片通道 §6.5）；非该工具或出错返回 null */
@@ -555,6 +564,11 @@ export function toWireMsg(m: unknown, names: WireNames, opts?: ToWireOpts): Wire
 	const text = textOf(msg.content).trim();
 	const skin = opts?.skin ?? null;
 	const mode = messageMode(msg);
+	const interrupted = msg.stopReason === "length" || msg.stopReason === "error" || msg.stopReason === "aborted";
+	const diagnostics = (msg.details as { rpDiagnostics?: TurnDiagnostics } | undefined)?.rpDiagnostics;
+	const diagnosticFields = diagnostics ? { diagnostics } : {};
+	const completion = interrupted ? { stopReason: msg.stopReason as string,
+		...(typeof msg.errorMessage === "string" ? { errorMessage: msg.errorMessage } : {}) } : {};
 	if (mode !== "roleplay") {
 		// agent 讨论与写卡维护同一条显示通道（原始文本＋时间线，不过卡皮肤），只是 mode 标记不同
 		if (msg.role === "user") return text ? { channel: "user", name: names.userName, text, mode } : null;
@@ -562,7 +576,7 @@ export function toWireMsg(m: unknown, names: WireNames, opts?: ToWireOpts): Wire
 		const timeline = (msg.details as { rpTimeline?: WireSegment[] } | undefined)?.rpTimeline;
 		const thinking = thinkingOf(msg.content);
 		return text || thinking || timeline?.length ? { channel: "authoring", name: mode === "agent" ? "agent" : t("写卡"), text, mode, ...(thinking ? { thinking } : {}),
-			...(timeline?.length ? { timeline } : {}), ...(msg.stopReason === "aborted" ? { unfinished: true } : {}) } : null;
+			...(timeline?.length ? { timeline } : {}), ...diagnosticFields, ...completion, ...(interrupted ? { unfinished: true } : {}) } : null;
 	}
 
 	if (msg.role === "user") {
@@ -573,7 +587,7 @@ export function toWireMsg(m: unknown, names: WireNames, opts?: ToWireOpts): Wire
 	}
 	if (msg.role === "assistant") {
 		const draftPhase = (msg.details as { rpDraft?: { phase?: string } } | undefined)?.rpDraft?.phase;
-		const aborted = draftPhase === "stopped" || draftPhase === "error" || (!draftPhase && msg.stopReason === "aborted");
+		const aborted = interrupted || draftPhase === "stopped" || draftPhase === "error";
 		const channel: WireChannel = opts?.backstage ? "backstage" : "narrative";
 		const modelThinking = thinkingOf(msg.content).trim();
 		// 正常中间 tool 轮：跳过（防叠泡）；**用户中断**的半截须上屏，即便夹着 toolCall
@@ -597,6 +611,9 @@ export function toWireMsg(m: unknown, names: WireNames, opts?: ToWireOpts): Wire
 					channel,
 					name: names.charName,
 					text: t("（已停止，本轮尚未生成可见内容）"),
+					placeholder: true,
+					...diagnosticFields,
+					...completion,
 					unfinished: true,
 				};
 			}
@@ -632,10 +649,13 @@ export function toWireMsg(m: unknown, names: WireNames, opts?: ToWireOpts): Wire
 			channel,
 			name: names.charName,
 			text: body,
+			...(!display ? { placeholder: true } : {}),
 			...(text !== body ? { rawText: text } : {}),
 			...(thinking ? { thinking } : {}),
 			...(timeline ? { timeline } : {}),
 			...(notes && notes.length > 0 ? { notes } : {}),
+			...diagnosticFields,
+			...completion,
 			...(aborted ? { unfinished: true } : {}),
 		};
 	}
@@ -770,7 +790,7 @@ export function foldTurnNarratives(msgs: WireMsg[]): WireMsg[] {
 		const unfinished = prev.unfinished === true || m.unfinished === true;
 		out[slot] = {
 			...prev,
-			text: join(prev.text, m.text),
+			text: join(prev.placeholder ? undefined : prev.text, m.placeholder ? undefined : m.text) || join(prev.text, m.text),
 			...(prev.rawText !== undefined || m.rawText !== undefined
 				? { rawText: join(prev.rawText ?? prev.text, m.rawText ?? m.text) }
 				: {}),
@@ -778,9 +798,12 @@ export function foldTurnNarratives(msgs: WireMsg[]): WireMsg[] {
 			// 变体元数据以最后一段为准（annotateSwipes 挂在末条）
 			...(m.swipe ? { swipe: m.swipe } : prev.swipe ? { swipe: prev.swipe } : {}),
 			...(m.name ? { name: m.name } : {}),
+			...(m.stopReason ? { stopReason: m.stopReason, errorMessage: m.errorMessage } : {}),
+			...(m.diagnostics ? { diagnostics: m.diagnostics } : {}),
 			...(unfinished ? { unfinished: true } : {}),
 		};
 		if (!unfinished) delete out[slot].unfinished;
+		if (!prev.placeholder || !m.placeholder) delete out[slot].placeholder;
 	}
 	return out;
 }

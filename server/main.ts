@@ -165,6 +165,7 @@ import {
 } from "./wire.ts";
 import { chapterTitle, listStoryFiles, STORY_CHECKPOINT_TYPE, StoryHistory, storyDirectory, type Checkpoint } from "../src/stage/story-history.ts";
 import { exportChatTranscript, exportNovelManuscript, normalizeChapterFileName } from "../src/novel-export.ts";
+import { chatExportTurnsFromWire } from "./chat-export.ts";
 import { DISCUSSION_SUMMARY_TYPE } from "../src/stage/discussion.ts";
 import { CHAT_META_FILE, chatDirOf, chatSessionsDirOf, insidePath, sameCardPath } from "../src/paths.ts";
 import { readSessionCardInfo } from "../src/session-scan.ts";
@@ -2213,21 +2214,7 @@ const restHost: RestHost = {
 	},
 	exportSession(opts) {
 		const msgs = annotateSwipes(toWireHistory(branchMessages(), names, { skin: null }));
-		const turns: Array<{ floor: number; role: "user" | "assistant"; speaker: string; text: string }> = [];
-		let floor = 0;
-		for (const m of msgs) {
-			if (m.channel === "backstage") continue;
-			if (m.role !== "user" && m.role !== "assistant") continue;
-			const text = (m.text ?? "").trim();
-			if (!text) continue;
-			floor += 1;
-			turns.push({
-				floor,
-				role: m.role,
-				speaker: m.name?.trim() || (m.role === "user" ? names.userName || t("你") : names.charName || "AI"),
-				text,
-			});
-		}
+		const turns = chatExportTurnsFromWire(msgs, names, t("你"));
 		const curChatDir = chatDirOfSessionDir(session.sessionManager.getSessionDir?.());
 		let defaultTitle = session.sessionManager.getSessionName?.()?.trim() || "";
 		if (!defaultTitle && curChatDir) {

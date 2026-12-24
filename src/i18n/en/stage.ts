@@ -68,6 +68,7 @@ export const stage: Record<string, string> = {
 	"生成失败：{error}": "Generation failed: {error}",
 	"本拍模型未交出任何正文——请重试或更换模型。": "The model produced no story text this beat — please retry or switch models.",
 	"稿件已保存，本拍尚未收笔。": "Draft saved, but this beat has not been sealed yet.",
+	"已达到模型输出上限，已保存未完成内容。": "The model output limit was reached. Incomplete content has been saved.",
 	"已钉档「{name}」（{worldline}）": "Pinned save “{name}” ({worldline})",
 	"存档「{name}」未能钉下（无当前叶位）。": "Could not pin save “{name}” (no active leaf entry).",
 	"存档「{name}」失败：{msg}": "Failed to pin save “{name}”: {msg}",

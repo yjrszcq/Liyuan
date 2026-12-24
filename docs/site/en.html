@@ -342,7 +342,7 @@ npm run web          # Launch server on http://127.0.0.1:7620</code></pre>
                 Click the plug icon (Connect) on the navigation bar. Click "+ Generate Config" and enter your provider's API URL, key, and model ID:
               </p>
               <ul>
-                <li><strong>Thinking Mode</strong>: Set to <code>off</code> for standard models; set to <code>low</code> or <code>off</code> for reasoning models (e.g. DeepSeek-R1).</li>
+                <li><strong>Thinking Mode</strong> Configure levels supported by the model and endpoint. Start with <code>off</code> or a lower level for comparison. Use <code>off</code> for models without native reasoning. A level cannot guarantee thinking length, language, or latency.</li>
                 <li><strong>Context Window</strong>: Set to <code>128000</code> (128k).</li>
                 <li><strong>Max Output Tokens</strong>: Recommended <code>16384</code> (16k) to prevent truncated prose.</li>
                 <li><strong>Streaming</strong>: Keep checked for real-time typewriter output.</li>
@@ -491,7 +491,7 @@ npm run web          # Launch server on http://127.0.0.1:7620</code></pre>
                 <ul class="keypoints-list">
                   <li class="keypoint-item">
                     <strong>Thinking Mode</strong>
-                    Set to <code>off</code> for standard models; use <code>low</code> or <code>off</code> for reasoning models.
+                    Each connection entry has its own thinking level and mapping. The engine translates these into provider-specific effort, switches, or token budgets according to endpoint support. Native reasoning content, language, and length depend on the provider and model. Prompts cannot guarantee a particular thinking language, and no fixed minimum thinking length is imposed.
                   </li>
                   <li class="keypoint-item">
                     <strong>Context Window</strong>
@@ -501,10 +501,18 @@ npm run web          # Launch server on http://127.0.0.1:7620</code></pre>
                     <strong>Max Output Tokens</strong>
                     Recommended <code>16384</code> to allow lengthy prose chapters without truncation.
                   </li>
+                  <li class="keypoint-item">
+                    <strong>Per-Turn Generation Diagnostics</strong>
+                    Diagnostics report the model ID, requested thinking level, received thinking/text character counts, total elapsed time, time to first text, and input/output/cache tokens already returned by the provider. Character counts use JavaScript UTF-16 code units, so some emoji occupy multiple units, and are tracked separately from tokens. Recorded latency can include queueing, network, and tool processing. These timings cannot establish exact thinking duration. Missing thinking text or reasoning-token details remain a reporting limitation, with no invented thinking-token counts.
+                  </li>
                 </ul>
               </div>
             </div>
           </div>
+
+          <p>
+            Protocols also impose different constraints. OpenAI Responses reasoning models use effort and summary settings, and the returned summary may cover only part of the internal process. Anthropic adaptive thinking lets the model choose how much to use, while older budget-based models use a thinking-token budget. Returned content can be summarized or redacted. Gemini uses thinking levels or token budgets according to the model. For example, the current Google adapter handles <code>off</code> with <code>LOW</code> for Gemini 3/3.1 Pro and <code>MINIMAL</code> for Gemini 3 Flash/Flash-Lite, without requesting visible thoughts. Internal reasoning can therefore continue even when no thinking text appears in the interface. DeepSeek-compatible endpoints use a thinking switch when configured for that protocol, sending effort only when supported. Proxies may further change parameter support and usage fields, so interpret results against the actual connection entry and response.
+          </p>
 
           <!-- 3.5 Layered Prompts -->
           <div id="part3-ui-prompts" style="padding-top: 16px;">
@@ -525,7 +533,7 @@ npm run web          # Launch server on http://127.0.0.1:7620</code></pre>
                 <ul class="keypoints-list">
                   <li class="keypoint-item">
                     <strong>Global Layer (SYSTEM & APPEND_SYSTEM)</strong>
-                    <code>SYSTEM.md</code> defines base runtime protocols. <code>APPEND_SYSTEM.md</code> manages core writing guidelines with item-by-item toggles.
+                    <code>SYSTEM.md</code> defines base runtime content. Roleplay uses <code>APPEND_SYSTEM.md</code>, and the backstage assistant uses <code>BTW_APPEND_SYSTEM.md</code>, with item-by-item toggles. The assistant defaults to the user's requested language and its natural punctuation, including natural-language state values it adds or edits. Original quotations, code, and existing keys keep their spelling. Files and values receive no global punctuation replacement before writing.
                   </li>
                   <li class="keypoint-item">
                     <strong>Card Archive (AGENTS.md)</strong>
@@ -533,12 +541,22 @@ npm run web          # Launch server on http://127.0.0.1:7620</code></pre>
                   </li>
                   <li class="keypoint-item">
                     <strong>Assembly Layer (Preset Library)</strong>
-                    Parses Tavern presets as clean data, filtering conflicting harnesses and preserving formatting scripts.
+                    Parses Tavern presets as clean data, filtering conflicting harnesses and preserving formatting scripts. Disabled user-rule entries and card archive sections are omitted from model-facing text.
                   </li>
                 </ul>
               </div>
             </div>
           </div>
+
+          <p>
+            A roleplay turn loads the card, mounted lorebooks, rules, and preset, rebuilds story history and the ledger from the active branch, then compiles EJS, conditions, and inline lore. Runtime base content opens the system prompt. The stage assembly then adds extra system fragments, global/card/project rules, the project memory index, the card archive, the user persona, and message-stream conventions. When no effective card archive is available, card fields and enabled constant lore provide the fallback, avoiding duplicate card material. Reading order also preserves each message role and each rule's scope.
+          </p>
+          <p>
+            The conversation sequence contains pre-history fragments, the recap, chronological past dialogue, and this turn's dynamic material and user input. Dynamic material includes world state, roster, panels, matched lore, the lorebook index, optional story memory, card post-history instructions, and the director's note, in that order. Card post-history instructions already in the archive are omitted from the tail. Depth fragments are inserted at their configured positions. Depth zero follows the current input, followed by after fragments. Trailing assistant prefills are removed.
+          </p>
+          <p>
+            Past turns are rebuilt from user input and cleaned story text. Native thinking blocks, tool calls and results, and ledger snapshots are excluded from replayed dialogue. The current turn's tool loop may still carry process content needed to finish its calls. Default roleplay rules keep internal checks brief and necessary, deliver results in the prose, and avoid repeating rules or padding thinking to a fixed length.
+          </p>
 
           <!-- 3.6 Lorebooks & Detail Center -->
           <div id="part3-ui-worldbook" style="padding-top: 16px;">
@@ -564,6 +582,22 @@ npm run web          # Launch server on http://127.0.0.1:7620</code></pre>
                   <li class="keypoint-item">
                     <strong>Orphan Lore Cleanup</strong>
                     Removing or switching a lorebook triggers automatic mirroring reconciliation, stripping all obsolete entries and leaving zero orphan residue.
+                  </li>
+                  <li class="keypoint-item">
+                    <strong>Constant Lore and Keyword Limits</strong>
+                    Enabled constant entries from mounted lorebooks contribute their full bodies, usually through the card archive mirror. They use context every turn and are outside the keyword-match count limit. Keyword entries scan the latest <code>scanDepth</code> rebuilt history messages, sort matches by order, and keep at most <code>maxLoreInjections</code>. That limit applies to automatic keyword matching, without limiting constant entries or manual searches.
+                  </li>
+                  <li class="keypoint-item">
+                    <strong>Titles, Bodies, and Index Budget</strong>
+                    With thinking enabled, [Relevant Lore] supplies matched titles for retrieval with <code>lorebook_search</code>. At <code>off</code>, it injects matched bodies. The lorebook index lists enabled non-constant titles within a 2000-character budget, stopping at entry boundaries. Use <code>lorebook_list</code> to find omitted entries. An absent title does not mean the entry is missing.
+                  </li>
+                  <li class="keypoint-item">
+                    <strong>Disabled Entries and Explicit Template Reads</strong>
+                    Disabled entries are excluded from constant injection, automatic keyword matching, and ordinary tool searches. EJS <code>getwi()</code>/<code>getWorldInfo()</code> uses the raw pool, including disabled entries, and can explicitly inline bodies by title or UID. <code>activewi()</code> can explicitly activate entries. Check these references in card archives and templates when excluding material completely. Embedded card lorebooks do not automatically join the ordinary lore context.
+                  </li>
+                  <li class="keypoint-item">
+                    <strong>Per-Turn Lorebook Diagnostics</strong>
+                    Each entry reports whether its full body or title entered this turn's material, or it was left unselected, together with the reason and UTF-16 character count. Use this to inspect the effects of constant entries, keyword limits, disabled entries, and template references on assembly. A listed title establishes a retrieval clue. Consult tool calls to determine whether the body was subsequently read. Character counts describe material size and must not be used to estimate or invent token counts.
                   </li>
                 </ul>
               </div>
@@ -756,18 +790,29 @@ npm run web          # Launch server on http://127.0.0.1:7620</code></pre>
             </details>
 
             <details class="faq-item">
-              <summary class="faq-summary">Q4: Why must thinking mode be disabled for side models?</summary>
+              <summary class="faq-summary">Q4 How do I configure the scribe, backstage assistant, and thinking levels?</summary>
               <div class="faq-content">
-                Side models asynchronously update ledgers, inventories, and rosters at the end of each turn. Structured updates must be fast. Enabling thinking causes unnecessary delays of 30-90 seconds per turn. Always set thinking to <code>off</code> for side tasks.
+                <p>Bookkeeping and compaction use <code>sideModel</code>. The backstage assistant uses the independent <code>btwModel</code>. Both select a provider and connection entry name. Multiple entries can share a model ID while using separate thinking levels, mappings, and output limits. An absent or unavailable selection falls back to the main model, with a warning for an unavailable entry.</p>
+                <p>A selected scribe entry uses its configured thinking level without forcing it off. Without a separate entry, bookkeeping and compaction use the main model identity and request <code>off</code> by default. An unconfigured backstage assistant follows the main model and its current thinking level. Scribe output limits come from the selected entry, falling back to 8192 tokens when absent. Native reasoning may share the output budget with the answer, so adjust limits based on observed truncation.</p>
+                <p><code>off</code> expresses a request. Whether native reasoning can actually be disabled depends on the model, protocol, and endpoint. Report only received usage token counts and recorded elapsed seconds when comparing configurations, together with the model, entry, and requested level. Thinking character counts cannot be converted into token counts. Missing thinking text or a separate reasoning-token field does not establish that no reasoning occurred, and missing values must not be invented. Thinking tokens, visible reasoning, and thinking-language control are not available from every provider.</p>
+              </div>
+            </details>
+
+            <details class="faq-item">
+              <summary class="faq-summary">When does the branch ledger update, and what happens on rollback or regeneration?</summary>
+              <div class="faq-content">
+                <p>After a cleanly sealed roleplay turn with prose, the scribe reads the turn's input, finalized prose, and current ledger. It returns patches for state, MVU, and existing panel data. The engine applies them and saves a branch snapshot. Interrupted or unsealed turns and out-of-character discussion skip this automatic bookkeeping path. A scribe failure preserves the prose and reports an error.</p>
+                <p>Refresh state and <code>/scribe</code> reconcile the current ledger against recently completed story turns on the active branch, using at most 12 turns and retaining the final 20000 characters. They do not rebuild the full ledger from the opening. Unchanged results add no snapshot, and a branch or state change during reconciliation prevents the write. The pending-bookkeeping action retries unfinished automatic bookkeeping on the active branch.</p>
+                <p>The latest state snapshot on the active branch determines the ledger. Disk state files serve as caches and support older sessions. Rollback, reply-variant switches, and worldline navigation read the target branch's snapshot. Regeneration keeps the same user input and creates a sibling reply branch, preserving the old reply and its ledger on the original branch. A new branch without snapshots uses initial state and does not inherit the discarded reply's ledger. Results arriving after a branch or session change are discarded.</p>
               </div>
             </details>
 
             <details class="faq-item">
               <summary class="faq-summary">Q5: How do I troubleshoot HTTP 400 or Invalid Argument errors when connecting an API?</summary>
               <div class="faq-content">
-                Verify three common issues:
+                Start with these items.
                 <ol>
-                  <li><strong>Thinking Mode</strong>: Non-reasoning models (e.g. GPT-4o, Claude 3.5 Sonnet) reject thinking parameters; set it to <code>off</code>.</li>
+                  <li><strong>Thinking Mode</strong> Check the model declaration, level mapping, and actual endpoint support. Use <code>off</code> for models without native reasoning and inspect the provider's specific error.</li>
                   <li><strong>Base URL Format</strong>: Ensure your reverse proxy URL includes the required <code>/v1</code> or <code>/v1/</code> suffix.</li>
                   <li><strong>Context Window</strong>: Ensure the specified window does not exceed the model's actual physical limit.</li>
                 </ol>

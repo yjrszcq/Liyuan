@@ -164,8 +164,10 @@ import {
 	cardRulesPath,
 	globalRulesPath,
 	readLocalizedGlobalSlot,
+	readScribeRulesText,
 	readUserRules,
 	rulesAgentDir,
+	scribeRulesPath,
 	systemPromptPath,
 	type ShippedSlotName,
 } from "../src/user-rules.ts";
@@ -4373,6 +4375,7 @@ async function routeApiRequest(req: IncomingMessage, res: ServerResponse, host: 
 					global: { content: readGlobalSlot(globalRulesPath(), "APPEND_SYSTEM.md"), path: globalRulesPath() },
 					agent: { content: readGlobalSlot(agentRulesPath(), "AGENT_APPEND_SYSTEM.md"), path: agentRulesPath() },
 					btw: { content: readGlobalSlot(btwRulesPath(), "BTW_APPEND_SYSTEM.md"), path: btwRulesPath() },
+					scribe: { content: readScribeRulesText(), path: scribeRulesPath() },
 					card: { content: rules.card, path: cardRulesPath(cardDir), cardName: config.displayName ?? basename(config.card).replace(/\.(png|json)$/i, "") },
 					system: { content: readGlobalSlot(systemPromptPath(), "SYSTEM.md"), path: systemPromptPath() },
 				});
@@ -4396,13 +4399,16 @@ async function routeApiRequest(req: IncomingMessage, res: ServerResponse, host: 
 				} else if (body.scope === "btw") {
 					abs = btwRulesPath();
 					mkdirSync(rulesAgentDir(), { recursive: true });
+				} else if (body.scope === "scribe") {
+					abs = scribeRulesPath();
+					mkdirSync(rulesAgentDir(), { recursive: true });
 				} else if (body.scope === "card") {
 					const cardDir = dirname(resolvePath(host.cwd, config.card));
 					mkdirSync(cardDir, { recursive: true });
 					abs = cardRulesPath(cardDir);
 					await syncBackFromCardPrompts(host.cwd, "card", body.content);
 				} else {
-					throw new Error(t("scope 必须是 system、global、agent、btw 或 card"));
+					throw new Error(t("scope 必须是 system、global、agent、btw、scribe 或 card"));
 				}
 				writeFileSync(abs, body.content, "utf8");
 				await host.softRefreshConfig();

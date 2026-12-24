@@ -44,12 +44,13 @@ import {
 	buildStageInjection,
 	buildStageSystemPrompt,
 	completedStoryBeats,
-	formatLoreIndex,
 	rebuildHistory,
 	stateFromBranch,
 	type BranchEntryLike,
 	type PromptFragment,
 } from "./assemble.ts";
+import { diagnoseLoreEntries, formatLoreIndexDetails } from "./lore-diagnostics.ts";
+import type { TurnDiagnostics } from "./turn-diagnostics.ts";
 import { extractPresetRelayMeta } from "./preset-relay-meta.ts";
 import { applyRelayHeaders, applyRelayPayload, CARRIER_TOOL_NAME, type RelayModelLike } from "./provider-relay.ts";
 import { wrapRelayStreamFn, wrapSideRelayStreamFn, type AttemptRelayOverlay } from "./provider-relay-stream.ts";
@@ -605,9 +606,29 @@ const trimContentBodyRepeat = (body: string, inner: string): string => {
 	return inner;
 };
 
-export const mergeFinalText = (draft: string, text: string): string => {
+export const mergeFinalText = (draft: string, text: string, terminalText?: string): string => {
 	const d = draft.trim();
 	const t = text.trim();
+	// The terminal reply is output. Text accompanying earlier tool calls remains process.
+	// Preserve plain status footers without trying to recognize their language or heading.
+	if (terminalText?.trim()) {
+		const terminal = terminalText.trim();
+		const before = t.endsWith(terminal) ? t.slice(0, -terminal.length) : t;
+		const base = mergeFinalText(d, before);
+		let tail = terminal;
+		for (const block of scanTaggedBlocks(tail).reverse()) {
+			if (block.policy === "fold" || block.policy === "strip") tail = tail.slice(0, block.start) + tail.slice(block.end);
+		}
+		tail = tail.trim();
+		if (!tail || base.includes(tail)) return base;
+		if (tail.startsWith(d) && d) tail = tail.slice(d.length).trim();
+		tail = tail.replace(/<content>([\s\S]*?)<\/content>/g, (_whole, inner: string) => {
+			const trimmed = trimContentBodyRepeat(d, inner);
+			return trimmed ? `<content>${trimmed}</content>` : "";
+		});
+		if (d) tail = tail.replaceAll(d, "").trim();
+		return dedupeIdenticalBlocks([base, tail].filter(Boolean).join("\n\n"));
+	}
 	if (!d) return dedupeIdenticalBlocks(t);
 	if (!t || d === t) return d;
 	// 稿件已包含 text（模型边写边交，text 是半截）：稿件已是全量
@@ -1088,6 +1109,12 @@ export class StageEngine {
 			return { aborted: false, error: "no-user-input" };
 		}
 
+		const generationStarted = Date.now();
+		const diagnostics: TurnDiagnostics = {
+			model: model.id, provider: model.provider, thinking: this.#deps.getThinking?.() ?? "off",
+			elapsedMs: 0, calls: 0, thinkingChars: 0, textChars: 0, lore: [],
+		};
+		const diagnosticSnapshot = (): TurnDiagnostics => ({ ...diagnostics, elapsedMs: Date.now() - generationStarted });
 		let systemPrompt = "";
 		let tools: StageTool[] = [];
 		let rpNames: string[] = [];
@@ -1271,6 +1298,12 @@ export class StageEngine {
 				mcpTools: mcpTools.map((t) => ({ name: t.name, description: t.description })),
 			});
 			const rosterIndex = formatRosterIndex(state);
+			const loreIndex = formatLoreIndexDetails(effectiveEntries, getUiLocale());
+			const passiveLore = diagnostics.thinking === "off";
+			if (!agentTurn) diagnostics.lore = diagnoseLoreEntries({
+				effectiveEntries, rawActivated, activated, cardAgents: effectiveCardAgents, passiveLore, windowText, loreIndex,
+				macro: { charName: card.name, userName: config.userName },
+			});
 			const injection = buildStageInjection({
 				state,
 				activatedLore: activated,
@@ -1278,10 +1311,10 @@ export class StageEngine {
 				config,
 				cardAgentsActive: effectiveCardAgents.trim().length > 0,
 				panelIndex,
-				loreIndex: formatLoreIndex(effectiveEntries),
+				loreIndex: loreIndex.text,
 				rosterIndex,
 				...(memoryRecall ? { memoryRecall } : {}),
-				passiveLore: (this.#deps.getThinking?.() ?? "off") === "off",
+				passiveLore,
 				...(directorNote?.trim() ? { directorNote } : {}),
 			});
 
@@ -1399,9 +1432,8 @@ export class StageEngine {
 			}
 			const body = bodyParts.filter(Boolean).join("\n\n");
 			const entryId = final && (body || timeline.length) ? session.appendMessage({ ...final,
-				...(final.stopReason === "error" ? { stopReason: "stop", errorMessage: undefined } : {}),
 				content: [{ type: "text", text: body }],
-				details: { liyuanMode, liyuanAuthoringReply: true, rpTimeline: timeline },
+				details: { liyuanMode, liyuanAuthoringReply: true, rpTimeline: timeline, rpDiagnostics: diagnosticSnapshot() },
 			}) : undefined;
 			sm.flush();
 			// 媒体交付落树（与扮演同一条：wire 只认树上的 toolResult 出媒体帧）
@@ -1410,6 +1442,7 @@ export class StageEngine {
 				sm.flush();
 			}
 			if (errored && !aborted) ev.onNotify?.("error", t("本轮失败：{error}", { error: errored }));
+			if (final?.stopReason === "length") ev.onNotify?.("warning", t("已达到模型输出上限，已保存未完成内容。"));
 			return { mode: liyuanMode, aborted, entryId, ...(errored ? { error: errored } : {}) };
 		};
 
@@ -1463,8 +1496,9 @@ export class StageEngine {
 			// **但**模型常把格式栈尾巴（状态栏/catsay 等）走 text 通道而非 draft_write 参数：
 			// 二选一会把那部分连内容一起扔掉（8/05 实锤：模型宣告要出「正文+状态栏+咪咪点评」，
 			// draft_write 只交了正文，屏上流式见过三样、落树只剩一样）。故此处**合并**：
-			// 稿件为主体，text 里**格式特征**的尾巴补回（纯文本闲聊不进正文）。
-			const merged = mergeFinalText(ws.draft, ws.draft.trim() ? loopTail : ws.mode === "write" ? text : "");
+			// 稿件为主体，最终回复的尾巴原样补回；工具中间轮仍只保留格式块。
+			const terminalText = ws.sealed && !final?.content.some((block) => block.type === "toolCall") ? textOfAssistant(final) : undefined;
+			const merged = mergeFinalText(ws.draft, ws.draft.trim() ? loopTail : ws.mode === "write" ? text : "", terminalText);
 			// The existing format-tail compatibility path may add material, but never rewrites the artifact itself.
 			const finalText = ws.draft
 				? ws.draft + (merged.startsWith(ws.draft.trim()) ? merged.slice(ws.draft.trim().length) : "")
@@ -1472,7 +1506,7 @@ export class StageEngine {
 			const finalSegments = finalTimeline(ws, finalText).map((s) => s.kind === "text" ? { ...s, draft: true } : s);
 			if (finalText !== ws.draft) reviseDraft(ws, finalText, "finalize");
 			ws.timeline = finalSegments;
-			ws.phase = aborted ? "stopped" : errored ? "error" : ws.sealed ? "sealed" : "stopped";
+			ws.phase = aborted || final?.stopReason === "length" ? "stopped" : errored ? "error" : ws.sealed ? "sealed" : "stopped";
 			ws.sealed = ws.phase === "sealed";
 			delete ws.preview;
 
@@ -1497,12 +1531,12 @@ export class StageEngine {
 				// （与 rpChoices 同一条 details 通道）——模型看不见、不进装配/历史，仅供前端在
 				// 用户气泡下渲染备注小气泡；切变体时跟着变（记在变体上）。
 				const noteLines = directorNote?.split("\n").map((s) => s.trim()).filter(Boolean) ?? [];
-				const details = { ...prevDetails, rpTimeline: timeline, rpDraft: { id: ws.id, version: ws.version, phase: ws.phase },
+				const details = { ...prevDetails, rpTimeline: timeline, rpDiagnostics: diagnosticSnapshot(), rpDraft: { id: ws.id, version: ws.version, phase: ws.phase },
 					...(ws.choices?.length ? { rpChoices: ws.choices } : {}),
 					...(noteLines.length ? { rpNotes: noteLines } : {}) };
 				entryId = session.appendMessage({
 					...final,
-					...(ws.sealed || final.stopReason === "error" ? { stopReason: "stop", errorMessage: undefined } : {}),
+					...(ws.sealed && !aborted && !errored && final.stopReason === "toolUse" ? { stopReason: "stop" as const } : {}),
 					content: [...keep, { type: "text", text: finalText }],
 					...(details ? { details } : {}),
 				});
@@ -1546,6 +1580,11 @@ export class StageEngine {
 				}
 				ev.onNotify?.("error", t("生成失败：{error}", { error: errored }));
 				return { aborted: false, error: errored, entryId };
+			}
+
+			if (final?.stopReason === "length" && !aborted) {
+				ev.onNotify?.("warning", t("已达到模型输出上限，已保存未完成内容。"));
+				return { aborted: false, error: "output-length", entryId };
 			}
 
 			// 模型停手但无正文：如实通知，保持今天的空拍行为。
@@ -1670,6 +1709,7 @@ export class StageEngine {
 				return mutated ? next : undefined;
 			},
 			update: (event) => {
+				if (event.type === "text_delta" && event.delta) diagnostics.firstTextMs ??= Date.now() - generationStarted;
 				if (agentTurn) {
 					if ((event.type === "text_delta" || event.type === "thinking_delta") && event.delta) ev.onDelta?.(event.type === "text_delta" ? "text" : "thinking", event.delta);
 					return;
@@ -1701,6 +1741,29 @@ export class StageEngine {
 				}
 				if (message.role === "user" && agentTurn) message.details = { ...(message.details as object ?? {}), liyuanMode: "agent" };
 				if (message.role !== "assistant" && message.role !== "toolResult") return undefined;
+				if (message.role === "assistant") {
+					diagnostics.calls++;
+					for (const block of (message as AssistantMsgLike).content) {
+						if (block.type === "thinking" && block.thinking) diagnostics.thinkingChars += block.thinking.length;
+						if (block.type === "text" && block.text) {
+							diagnostics.textChars += block.text.length;
+							diagnostics.firstTextMs ??= Date.now() - generationStarted;
+						}
+					}
+					const usage = message.usage;
+					const usageKeys = ["input", "output", "cacheRead", "cacheWrite"] as const;
+					// Provider adapters initialize missing usage to zero; keep that unavailable in diagnostics.
+					if (usage && typeof usage === "object" && usageKeys.some((key) => {
+						const value = (usage as Record<string, unknown>)[key];
+						return typeof value === "number" && Number.isFinite(value) && value > 0;
+					})) {
+						const total = diagnostics.usage ??= { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+						for (const key of usageKeys) {
+							const value = (usage as Record<string, unknown>)[key];
+							if (typeof value === "number" && Number.isFinite(value)) total[key] += value;
+						}
+					}
+				}
 				if (message.role === "assistant" && (message as AssistantMsgLike).stopReason === "error") {
 					final = message as AssistantMsgLike;
 					errored = final.errorMessage || "provider error";

@@ -48,7 +48,7 @@ import {
 	type PromptEntry,
 } from "../../../src/prompt-entries.ts";
 
-export type PromptScope = "system" | "global" | "agent" | "btw" | "card" | "agents";
+export type PromptScope = "system" | "global" | "agent" | "btw" | "scribe" | "card" | "agents";
 
 export type PresetEditTarget =
 	| {
@@ -111,6 +111,13 @@ const GLOBAL_PROMPT_SLOTS: PromptSlotMeta[] = [
 		effect: "beat",
 		hint: () => t("扮演模式旁路助手的底层工作规则（BTW_APPEND_SYSTEM.md）；助手的性格设定请在「角色 → 助手」中修改。"),
 	},
+	{
+		scope: "scribe",
+		title: () => t("场记维护规则"),
+		file: "SCRIBE_APPEND_SYSTEM.md", // i18n-ignore
+		effect: "beat",
+		hint: () => t("场记每次记账都会读取的用户维护规则（SCRIBE_APPEND_SYSTEM.md）；固定 JSON 输出合约仍由系统提示词保证。"),
+	},
 ];
 
 const LOCAL_PROMPT_SLOTS: PromptSlotMeta[] = [
@@ -146,6 +153,7 @@ function contentOfScope(
 	if (scope === "global") return rulesData.global?.content ?? "";
 	if (scope === "agent") return rulesData.agent?.content ?? "";
 	if (scope === "btw") return rulesData.btw?.content ?? "";
+	if (scope === "scribe") return rulesData.scribe?.content ?? "";
 	return rulesData.card?.content ?? "";
 }
 
@@ -215,6 +223,7 @@ export function PresetPanel({
 		global: false,
 		agent: false,
 		btw: false,
+		scribe: false,
 		card: false,
 		agents: false,
 	});

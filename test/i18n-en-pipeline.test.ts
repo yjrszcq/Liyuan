@@ -53,7 +53,7 @@ const assertNoHan = (label: string, text: string) => {
 test("en full pipeline: shipped global .md templates switch automatically when unmodified and preserve custom edits", () => {
 	const dir = mkdtempSync(join(tmpdir(), "liyuan-i18n-slots-"));
 	try {
-		const slots: ShippedSlotName[] = ["SYSTEM.md", "APPEND_SYSTEM.md", "AGENT_APPEND_SYSTEM.md", "BTW_APPEND_SYSTEM.md"];
+		const slots: ShippedSlotName[] = ["SYSTEM.md", "APPEND_SYSTEM.md", "AGENT_APPEND_SYSTEM.md", "BTW_APPEND_SYSTEM.md", "SCRIBE_APPEND_SYSTEM.md"];
 		setUiLocale("en");
 		for (const slot of slots) {
 			const enText = shippedSlotPrompt(slot, "en");
@@ -252,6 +252,7 @@ test("en full pipeline: roleplay / agent / btw / scribe / preset / tools emit ze
 			userName: "Alex",
 			mvu: { tree: { hp: 10 }, rules: "Decrease hp on injury." },
 			panels: [{ name: "Map", tree: { floor: 2 } }],
+			maintenanceRules: shippedSlotPrompt("SCRIBE_APPEND_SYSTEM.md", "en"),
 		});
 		assertNoHan("buildScribeTurnPrompt.system", scribePrompt.systemPrompt);
 		assertNoHan("buildScribeTurnPrompt.user", scribePrompt.userText);

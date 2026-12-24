@@ -14,6 +14,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 
 import { getUiLocale, type UiLocale } from "./i18n/index.ts";
+import { renderForModel } from "./prompt-entries.ts";
 
 /** 用户规矩文件名（两级同名，对齐 pi 的 APPEND_SYSTEM.md 习惯） */
 export const USER_RULES_FILE = "APPEND_SYSTEM.md";
@@ -21,14 +22,17 @@ export const USER_RULES_FILE = "APPEND_SYSTEM.md";
 const AGENT_RULES_FILE = "AGENT_APPEND_SYSTEM.md";
 /** 旁路助手（/btw）的全局追加槽：与 APPEND_SYSTEM.md、AGENT_APPEND_SYSTEM.md 平级 */
 export const BTW_RULES_FILE = "BTW_APPEND_SYSTEM.md";
+/** Scribe maintenance rules are a global prompt slot read afresh for every scribe call. */
+export const SCRIBE_RULES_FILE = "SCRIBE_APPEND_SYSTEM.md";
 
-export type ShippedSlotName = "SYSTEM.md" | "APPEND_SYSTEM.md" | "AGENT_APPEND_SYSTEM.md" | "BTW_APPEND_SYSTEM.md";
+export type ShippedSlotName = "SYSTEM.md" | "APPEND_SYSTEM.md" | "AGENT_APPEND_SYSTEM.md" | "BTW_APPEND_SYSTEM.md" | "SCRIBE_APPEND_SYSTEM.md";
 
 const EN_SLOT_FILE: Record<ShippedSlotName, string> = {
 	"SYSTEM.md": "SYSTEM.en.md",
 	"APPEND_SYSTEM.md": "APPEND_SYSTEM.en.md",
 	"AGENT_APPEND_SYSTEM.md": "AGENT_APPEND_SYSTEM.en.md",
 	"BTW_APPEND_SYSTEM.md": "BTW_APPEND_SYSTEM.en.md",
+	"SCRIBE_APPEND_SYSTEM.md": "SCRIBE_APPEND_SYSTEM.en.md",
 };
 
 const normText = (s: string): string => s.replace(/\r\n/g, "\n").trim();
@@ -99,6 +103,27 @@ export function agentRulesPath(): string {
 
 export function btwRulesPath(): string {
 	return join(rulesAgentDir(), BTW_RULES_FILE);
+}
+
+export function scribeRulesPath(): string {
+	return join(rulesAgentDir(), SCRIBE_RULES_FILE);
+}
+
+/** Read the editable scribe slot, preserving disabled entries for the prompt editor. */
+export function readScribeRulesText(): string {
+	const path = scribeRulesPath();
+	if (!existsSync(path)) return shippedSlotPrompt(SCRIBE_RULES_FILE);
+	try {
+		const raw = readFileSync(path, "utf-8");
+		return raw.trim() ? readLocalizedGlobalSlot(path, SCRIBE_RULES_FILE) : raw;
+	} catch {
+		return "";
+	}
+}
+
+/** Read and render current scribe rules on each call, including an intentional empty file. */
+export function readScribeRules(): string {
+	return renderForModel(readScribeRulesText());
 }
 
 /**

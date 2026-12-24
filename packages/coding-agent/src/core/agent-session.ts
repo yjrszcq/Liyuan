@@ -675,17 +675,12 @@ export class AgentSession {
 		}
 
 		const willRetry = event.type === "agent_end" ? this._willRetryAfterAgentEnd(event) : false;
-		// Transient provider/tool messages belong to this run, not the next one.
-		// Keep event.messages intact so agent_end can reduce the completed work,
-		// and keep prior transient tool exchanges in agent.state.messages while retrying.
-		if (event.type === "agent_end" && !willRetry) this._discardTransientMessages();
 
-		// Emit to extensions first
+		// Emit to extensions first. Retry decisions still need transient continuation prefixes.
 		await this._emitExtensionEvent(event);
 
 		// Notify all listeners
 		this._emit(event.type === "agent_end" ? { ...event, willRetry } : event);
-		if (event.type === "agent_end" && !willRetry) this._transientMessages.clear();
 
 		// Handle session persistence
 		if (event.type === "message_end") {
@@ -1206,6 +1201,11 @@ export class AgentSession {
 			});
 			this._retryAttempt = 0;
 		}
+
+		// All retry decisions above must observe the same continuation prefix as agent_end.
+		// Remove process-only exchanges before compaction or a queued follow-up starts.
+		this._discardTransientMessages();
+		this._transientMessages.clear();
 
 		if (!isTransient && (await this._checkCompaction(msg))) {
 			return true;

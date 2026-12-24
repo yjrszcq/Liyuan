@@ -23,6 +23,7 @@ import type { DisplayRule } from "../cardfront.ts";
 import { hasDepthLimits, rulesAtDepth } from "../cardfront.ts";
 import type { CharacterCard, LorebookEntry, MacroContext, RpConfig, WorldState } from "../types.ts";
 import type { UserRules } from "../user-rules.ts";
+import { formatLoreIndexDetails } from "./lore-diagnostics.ts";
 
 // ---------------- 分支 → 历史 ----------------
 
@@ -444,15 +445,6 @@ ${index}`,
 // ---------------- 末端注入（每拍动态） ----------------
 
 /**
- * 设定集索引单行渲染的字符预算（超出按条目边界截断，补「等 N 条」）。
- *
- * 2000 ≈ 160 条标题（实测均长 12.5 字/条）。截断的代价是**永久性**的——名字没列出来，
- * 那条设定对模型就等于不存在，也就永远不会被 `lorebook_search` 取到；而多送的字相对
- * 蓝灯常驻每拍无条件的 25632 字只是零头。真超了还有 `lorebook_list` 兜底（台上可调）。
- */
-const LORE_INDEX_MAX_CHARS = 2000;
-
-/**
  * 设定集条目索引行：`共 N 条：标题A、标题B、……`；只出名字，无可列返回 undefined。
  *
  * **蓝灯（constant）不进索引**：它们的全文每拍常驻 system（# 世界设定），在索引里再报一遍
@@ -462,26 +454,7 @@ const LORE_INDEX_MAX_CHARS = 2000;
 export function formatLoreIndex(
 	entries: Array<Pick<LorebookEntry, "comment" | "keys" | "enabled" | "constant">>,
 ): string | undefined {
-	const titles: string[] = [];
-	for (const e of entries) {
-		if (e.enabled === false || e.constant) continue;
-		const title = (e.comment || e.keys?.[0] || "").trim();
-		if (title) titles.push(title);
-	}
-	if (titles.length === 0) return undefined;
-
-	const shown: string[] = [];
-	let used = 0;
-	for (const t of titles) {
-		if (used + t.length + 1 > LORE_INDEX_MAX_CHARS) break;
-		shown.push(t);
-		used += t.length + 1;
-	}
-	const rest = titles.length - shown.length;
-	if (getUiLocale() === "en") {
-		return `${titles.length} entries: ${shown.join(", ")}${rest > 0 ? `… (${rest} more not listed)` : ""}`;
-	}
-	return `共 ${titles.length} 条：${shown.join("、")}${rest > 0 ? `……等（另 ${rest} 条未列出）` : ""}`;
+	return formatLoreIndexDetails(entries, getUiLocale()).text;
 }
 
 interface StageInjectionOptions {

@@ -570,20 +570,24 @@ function keyMatches(key: string, textLower: string): boolean {
 	return textLower.includes(k);
 }
 
+export type LoreKeywordMatch = "matched" | "no-keys" | "primary-miss" | "secondary-miss";
+
+/** 与被动扫描共用的关键词判定；textLower 是整拍只转一次小写的扫描窗口。 */
+export function loreKeywordMatch(entry: LorebookEntry, textLower: string): LoreKeywordMatch {
+	if (entry.keys.length === 0) return "no-keys";
+	if (!entry.keys.some((key) => keyMatches(key, textLower))) return "primary-miss";
+	if (entry.selective && entry.secondaryKeys.length > 0 &&
+		!entry.secondaryKeys.some((key) => keyMatches(key, textLower))) return "secondary-miss";
+	return "matched";
+}
+
 /**
  * ST 式被动激活兜底：在最近的对话文本窗口中做关键词匹配。
  * v0 语义：主关键词任一命中；selective 且有次要关键词时，次要关键词也需任一命中（AND_ANY）。
  */
 export function scanEntries(entries: LorebookEntry[], windowText: string, limit: number): LorebookEntry[] {
 	const textLower = windowText.toLowerCase();
-	const activated = entries.filter((e) => {
-		if (!e.enabled || e.constant || e.keys.length === 0) return false;
-		if (!e.keys.some((k) => keyMatches(k, textLower))) return false;
-		if (e.selective && e.secondaryKeys.length > 0) {
-			return e.secondaryKeys.some((k) => keyMatches(k, textLower));
-		}
-		return true;
-	});
+	const activated = entries.filter((e) => e.enabled && !e.constant && loreKeywordMatch(e, textLower) === "matched");
 	return activated.sort((a, b) => a.order - b.order).slice(0, limit);
 }
 

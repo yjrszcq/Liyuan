@@ -71,6 +71,7 @@ test("用户中断 aborted：半截正文上屏并标 unfinished", () => {
 		channel: "narrative",
 		name: "青梧",
 		text: "*他抬眼*「你来了——」",
+		stopReason: "aborted",
 		unfinished: true,
 	});
 });
@@ -116,6 +117,25 @@ test("toWireHistory：aborted 半截在 resync/hello 后仍在", () => {
 	assert.equal(wire.length, 2);
 	assert.equal(wire[1].channel, "narrative");
 	assert.equal(wire[1].unfinished, true);
+});
+
+test("停止原因：正常、截断、错误和中止经过重放仍保留真实状态", () => {
+	for (const mode of ["roleplay", "agent"] as const) {
+		for (const stopReason of ["stop", "length", "error", "aborted"] as const) {
+			const diagnostics = { model: "fixture", thinking: "off", elapsedMs: 12, calls: 1, thinkingChars: 0, textChars: 5, lore: [] };
+			const result = toWireHistory([
+				{ role: "user", content: "继续", ...(mode === "agent" ? { details: { liyuanMode: mode } } : {}) },
+				{ role: "assistant", content: [{ type: "text", text: "已输出内容" }], stopReason,
+					errorMessage: stopReason === "error" ? "content_filter" : undefined,
+					details: { ...(mode === "agent" ? { liyuanMode: mode } : {}), rpDraft: { phase: "sealed" }, rpDiagnostics: diagnostics } },
+			], names);
+			assert.equal(result.at(-1)?.text, "已输出内容");
+			assert.equal(result.at(-1)?.unfinished === true, stopReason !== "stop");
+			assert.equal(result.at(-1)?.stopReason, stopReason === "stop" ? undefined : stopReason);
+			assert.equal(result.at(-1)?.errorMessage, stopReason === "error" ? "content_filter" : undefined);
+			assert.deepEqual(result.at(-1)?.diagnostics, diagnostics);
+		}
+	}
 });
 
 test("显示层剥预设脚手架：draft_notes/content/HTML 注释；假思维链进 thinking 折叠", () => {

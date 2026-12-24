@@ -92,6 +92,8 @@ export const preset: Record<string, string> = {
 	"写作模式全局常驻系统提示词（AGENT_APPEND_SYSTEM.md），对所有写作模式项目生效。": "Global standing system prompt for writing mode (AGENT_APPEND_SYSTEM.md); applies to all writing mode projects.",
 	"助手系统提示词": "Assistant system prompt",
 	"扮演模式旁路助手的底层工作规则（BTW_APPEND_SYSTEM.md）；助手的性格设定请在「角色 → 助手」中修改。": "Core working rules for the roleplay side assistant (BTW_APPEND_SYSTEM.md); edit the assistant's personality under Roles → Assistant.",
+	"场记维护规则": "Scribe maintenance rules",
+	"场记每次记账都会读取的用户维护规则（SCRIBE_APPEND_SYSTEM.md）；固定 JSON 输出合约仍由系统提示词保证。": "User-maintained rules loaded for every scribe call (SCRIBE_APPEND_SYSTEM.md); the system prompt continues to enforce the fixed JSON output contract.",
 	"{count} 条 · {n} 字": "{count} entries · {n} chars",
 	"在右侧展开整份文件查看或编辑": "Open the full file in the right-hand editor to view or edit",
 	"全文": "Full file",

@@ -11,10 +11,12 @@
  * 纯函数 + 注入依赖，零 pi 依赖、可单测。
  */
 
+import { isDeepStrictEqual } from "node:util";
 import { applyPatch, canonicalizeCharacterKeys, saveState } from "../state.ts";
 import { buildScribeTurnPrompt, parseScribeResult } from "../scribe.ts";
 import { applyMvuPatch } from "../mvu.ts";
 import { t } from "../i18n/index.ts";
+import { readScribeRules } from "../user-rules.ts";
 import type { WorldState } from "../types.ts";
 
 /** 场记快照的会话树条目类型（CustomEntry，不进 LLM 上下文） */
@@ -71,7 +73,17 @@ export async function runScribeTurn(deps: ScribeRunDeps, input: ScribeRunInput):
 	const panels = Object.entries(state.panelData ?? {})
 		.filter(([, tree]) => tree && typeof tree === "object" && Object.keys(tree).length > 0)
 		.map(([name, tree]) => ({ name, tree }));
-	const prompt = buildScribeTurnPrompt({ state, userText, assistantText, charName, userName, mvu, panels, reconcile });
+	const prompt = buildScribeTurnPrompt({
+		state,
+		userText,
+		assistantText,
+		charName,
+		userName,
+		mvu,
+		panels,
+		maintenanceRules: readScribeRules(),
+		reconcile,
+	});
 	deps.onStage?.("analyze");
 	const resp = await deps.sideText(prompt.systemPrompt, prompt.userText);
 	if (typeof resp !== "string") return { kind: "failed", error: resp.error };
@@ -121,7 +133,7 @@ export async function runScribeTurn(deps: ScribeRunDeps, input: ScribeRunInput):
 		}
 		result.state.panelData = next;
 	}
-	if (reconcile && JSON.stringify(result.state) === JSON.stringify(state)) return { kind: "skipped", reason: "unchanged" };
+	if (isDeepStrictEqual(result.state, state)) return { kind: "skipped", reason: "unchanged" };
 	try {
 		deps.appendStateEntry(result.state);
 	} catch (err) {
