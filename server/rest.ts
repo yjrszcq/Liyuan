@@ -1909,6 +1909,22 @@ export function loreWriteTargets(cwd: string, config: RpConfig, scope?: string):
 	return known.map((k) => resolvePath(cwd, k));
 }
 
+function remapLoreDisabledOverrides(disabled: string[] | undefined, entryIdMap: Record<string, string> | undefined): string[] {
+	if (!disabled?.length || !entryIdMap || Object.keys(entryIdMap).length === 0) return disabled ?? [];
+	const remapped = new Set<string>();
+	for (const value of disabled) {
+		const match = /^(lore:(?:on|off):)(\[.*)$/.exec(value);
+		if (!match) {
+			remapped.add(value);
+			continue;
+		}
+		const replacement = entryIdMap[match[2]!];
+		if (replacement === "") continue;
+		remapped.add(replacement ? `${match[1]}${replacement}` : value);
+	}
+	return [...remapped];
+}
+
 /** 按稳定条目身份修改；旧指纹只在全部可写目标中唯一时兼容。 */
 export function patchLoreEntryAnywhere(
 	cwd: string,
@@ -1932,11 +1948,13 @@ export function patchLoreEntryAnywhere(
 		const enabledBefore = before ? applyDisabledLore([before], config.disabledLore)[0]!.enabled : true;
 		const r = patchLorebookFileEntry(abs, entryId, patch);
 		if (!r) continue;
+		let disabledLore = remapLoreDisabledOverrides(config.disabledLore, r.entryIdMap);
 		if (patch.content !== undefined && legacyDisabled && r.entry.entryId) {
-			const next = {
-				...config,
-				disabledLore: toggleDisabledLore(config.disabledLore, [r.entry.entryId], enabledBefore),
-			} as Record<string, unknown>;
+			disabledLore = toggleDisabledLore(disabledLore, [r.entry.entryId], enabledBefore);
+		}
+		if (JSON.stringify(disabledLore) !== JSON.stringify(config.disabledLore ?? [])) {
+			const next = { ...config, disabledLore } as Record<string, unknown>;
+			if (disabledLore.length === 0) delete next.disabledLore;
 			writeJsonWithBackup(configPath(cwd), next);
 		}
 		return { ...r, path: relToCwd(cwd, abs) };
@@ -1975,7 +1993,8 @@ export function deleteLoreEntryAnywhere(
 		const removed = deleteLorebookFileEntry(abs, entryId);
 		if (!removed) continue;
 		if (removed.entryId && config.disabledLore?.length) {
-			const disabled = config.disabledLore.filter((value) =>
+			const remapped = remapLoreDisabledOverrides(config.disabledLore, removed.entryIdMap);
+			const disabled = remapped.filter((value) =>
 				value !== `lore:on:${removed.entryId}` &&
 				value !== `lore:off:${removed.entryId}` &&
 				!(legacyUnique && value === fingerprint),
@@ -5805,7 +5824,22 @@ async function routeApiRequest(req: IncomingMessage, res: ServerResponse, host: 
 				];
 				if (entryIds.length + legacyFingerprints.length === 0) throw new Error(t("缺少 fingerprint(s)"));
 				const config = loadConfig(host.cwd);
-				const disabled = new Set(toggleDisabledLore(config.disabledLore, entryIds, body.enabled === true));
+				const entryIdMap: Record<string, string> = {};
+				const resolvedEntryIds: string[] = [];
+				for (const requestedId of entryIds) {
+					const entryId = entryIdMap[requestedId] || requestedId;
+					for (const book of listLorebookFiles(host.cwd, config)) {
+						const abs = resolvePath(host.cwd, book.path);
+						if (!existsSync(abs)) continue;
+						const result = patchLorebookFileEntry(abs, entryId, { enabled: body.enabled === true });
+						if (!result) continue;
+						Object.assign(entryIdMap, result.entryIdMap);
+						resolvedEntryIds.push(result.entry.entryId ?? entryId);
+						break;
+					}
+				}
+				const remappedDisabled = remapLoreDisabledOverrides(config.disabledLore, entryIdMap);
+				const disabled = new Set(toggleDisabledLore(remappedDisabled, resolvedEntryIds, body.enabled === true));
 				for (const fingerprint of legacyFingerprints) {
 					const targets = listLorebookFiles(host.cwd, config).map((book) => resolvePath(host.cwd, book.path)).filter(existsSync);
 					const matches = targets.flatMap((abs) => loadLorebookFile(abs).filter((entry) => loreFingerprint(entry.content) === fingerprint));
@@ -5814,12 +5848,6 @@ async function routeApiRequest(req: IncomingMessage, res: ServerResponse, host: 
 					else disabled.add(fingerprint);
 				}
 				if (body.enabled) {
-					for (const entryId of entryIds) {
-						for (const book of listLorebookFiles(host.cwd, config)) {
-							const abs = resolvePath(host.cwd, book.path);
-							if (existsSync(abs) && patchLorebookFileEntry(abs, entryId, { enabled: true })) break;
-						}
-					}
 					for (const fingerprint of legacyFingerprints) {
 						for (const book of listLorebookFiles(host.cwd, config)) {
 							const abs = resolvePath(host.cwd, book.path);
@@ -5831,7 +5859,7 @@ async function routeApiRequest(req: IncomingMessage, res: ServerResponse, host: 
 				if ((next.disabledLore as string[]).length === 0) delete next.disabledLore;
 				writeJsonWithBackup(configPath(host.cwd), next);
 				await host.softRefreshConfig(); // constant 条目影响 system prompt，必须重装
-				sendJson(res, 200, { ok: true, count: fps.length });
+				sendJson(res, 200, { ok: true, count: resolvedEntryIds.length + legacyFingerprints.length });
 				return true;
 			}
 			// 导出：?path=按书导出（原样内容）；缺省导出合并结果（agent 补充的正典也有了带走的路）

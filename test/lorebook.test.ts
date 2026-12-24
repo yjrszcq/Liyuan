@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createServer } from "node:http";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -18,7 +19,7 @@ import {
 	scanEntries,
 	searchEntries,
 } from "../src/lorebook.ts";
-import { deleteLoreEntryAnywhere, patchLoreEntryAnywhere } from "../server/rest.ts";
+import { deleteLoreEntryAnywhere, handleApiRequest, patchLoreEntryAnywhere } from "../server/rest.ts";
 
 const bookPath = fileURLToPath(new URL("../assets/lorebooks/Mistvale.json", import.meta.url));
 
@@ -100,10 +101,136 @@ test("世界书条目身份：重复正文按来源键区分，修改正文后�
 		const target = before[1]!;
 		const updated = patchLorebookFileEntry(arrayPath, target.entryId!, { content: "乙的新正文" });
 		assert.ok(updated);
-		assert.equal(updated.entry.entryId, target.entryId);
+		assert.notEqual(updated.entry.entryId, target.entryId, "首次写入时为数组条目持久化 UUID");
 		assert.deepEqual(loadLorebookFile(arrayPath).map((entry) => entry.content), ["相同正文", "乙的新正文"]);
-		assert.ok(deleteLorebookFileEntry(arrayPath, before[0]!.entryId!));
-		assert.equal(loadLorebookFile(arrayPath)[0]!.entryId, target.entryId, "删除前项后目标身份不可随数组下标漂移");
+		const afterPatch = loadLorebookFile(arrayPath);
+		assert.equal(afterPatch[1]!.entryId, updated.entry.entryId);
+		assert.ok(deleteLorebookFileEntry(arrayPath, afterPatch[0]!.entryId!));
+		assert.equal(loadLorebookFile(arrayPath)[0]!.entryId, updated.entry.entryId, "删除前项后目标身份不可随数组下标漂移");
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("数组世界书身份跨重排稳定，并迁移旧停用覆盖", () => {
+	const cwd = mkdtempSync(join(tmpdir(), "liyuan-lore-reorder-"));
+	try {
+		const rel = "assets/lorebooks/array.json";
+		const path = join(cwd, rel);
+		mkdirSync(join(cwd, "assets/lorebooks"), { recursive: true });
+		const first = { comment: "甲", keys: ["相同"], content: "同一正文" };
+		const second = { comment: "乙", keys: ["相同"], content: "同一正文" };
+		writeFileSync(path, JSON.stringify({ entries: [first, second] }), "utf8");
+		const before = loadLorebookFile(path);
+		const target = before[0]!;
+		const oldIndexId = JSON.stringify([path.replace(/\\/g, "/"), "index:0"]);
+		assert.equal(applyDisabledLore(before, [`lore:off:${oldIndexId}`])[0]!.enabled, false, "已有 index 停用状态仍能读取");
+		const config = { card: "cards/test.json", lorebooks: [rel], disabledLore: [`lore:off:${target.entryId}`] } as Parameters<typeof patchLoreEntryAnywhere>[1];
+		writeFileSync(path, JSON.stringify({ entries: [second, first] }), "utf8");
+		const updated = patchLoreEntryAnywhere(cwd, config, target.entryId!, { comment: "甲已修改" }, rel);
+		assert.ok(updated);
+		assert.equal(updated.entry.comment, "甲已修改", "旧身份在数组重排后仍定位到原条目");
+		const stored = JSON.parse(readFileSync(path, "utf8")) as { entries: Array<Record<string, unknown>> };
+		assert.ok(stored.entries.every((entry) => typeof entry.liyuan_id === "string" && !String(entry.liyuan_id).startsWith("index:")));
+		const savedConfig = JSON.parse(readFileSync(join(cwd, "liyuan.config.json"), "utf8")) as { disabledLore: string[] };
+		assert.ok(savedConfig.disabledLore.includes(`lore:off:${updated.entry.entryId}`), "旧 index/内容身份覆盖迁移到持久 UUID");
+		assert.ok(!savedConfig.disabledLore.includes(`lore:off:${target.entryId}`));
+		const after = loadLorebookFile(path);
+		assert.equal(applyDisabledLore(after, savedConfig.disabledLore).find((entry) => entry.entryId === updated.entry.entryId)?.enabled, false);
+		const reversed = { entries: [...stored.entries].reverse() };
+		writeFileSync(path, JSON.stringify(reversed), "utf8");
+		assert.equal(loadLorebookFile(path).find((entry) => entry.entryId === updated.entry.entryId)?.comment, "甲已修改");
+		const deletePath = join(cwd, "assets/lorebooks/delete-array.json");
+		writeFileSync(deletePath, JSON.stringify({ entries: [first, second] }), "utf8");
+		const deleteTarget = loadLorebookFile(deletePath)[1]!;
+		writeFileSync(deletePath, JSON.stringify({ entries: [second, first] }), "utf8");
+		assert.equal(deleteLorebookFileEntry(deletePath, deleteTarget.entryId!)?.comment, "乙");
+		assert.deepEqual(loadLorebookFile(deletePath).map((entry) => entry.comment), ["甲"]);
+	} finally {
+		rmSync(cwd, { recursive: true, force: true });
+	}
+});
+
+test("旧数组 index 停用记录在首次写入时迁移为持久 ID", () => {
+	const cwd = mkdtempSync(join(tmpdir(), "liyuan-lore-index-migrate-"));
+	try {
+		const rel = "assets/lorebooks/array.json";
+		const path = join(cwd, rel);
+		mkdirSync(join(cwd, "assets/lorebooks"), { recursive: true });
+		writeFileSync(path, JSON.stringify({ entries: [
+			{ comment: "甲", content: "同正文" },
+			{ comment: "乙", content: "同正文" },
+		] }), "utf8");
+		const legacyId = JSON.stringify([path.replace(/\\/g, "/"), "index:0"]);
+		const config = { card: "cards/test.json", lorebooks: [rel], disabledLore: [`lore:off:${legacyId}`] } as Parameters<typeof patchLoreEntryAnywhere>[1];
+		const target = loadLorebookFile(path)[0]!;
+		const updated = patchLoreEntryAnywhere(cwd, config, target.entryId!, { comment: "甲改名" }, rel);
+		assert.ok(updated);
+		const saved = JSON.parse(readFileSync(join(cwd, "liyuan.config.json"), "utf8")) as { disabledLore: string[] };
+		assert.ok(saved.disabledLore.includes(`lore:off:${updated.entry.entryId}`));
+		assert.ok(!saved.disabledLore.includes(`lore:off:${legacyId}`));
+		assert.equal(applyDisabledLore(loadLorebookFile(path), saved.disabledLore).find((entry) => entry.entryId === updated.entry.entryId)?.enabled, false);
+	} finally {
+		rmSync(cwd, { recursive: true, force: true });
+	}
+});
+
+test("数组世界书启停会持久化 ID，并在重排后保持目标状态", async () => {
+	const cwd = mkdtempSync(join(tmpdir(), "liyuan-lore-toggle-array-"));
+	const rel = "assets/lorebooks/array.json";
+	const path = join(cwd, rel);
+	let server: ReturnType<typeof createServer> | undefined;
+	try {
+		mkdirSync(join(cwd, "assets/lorebooks"), { recursive: true });
+		writeFileSync(join(cwd, "liyuan.config.json"), JSON.stringify({ card: "cards/test.json", lorebooks: [rel] }), "utf8");
+		writeFileSync(path, JSON.stringify({ entries: [
+			{ comment: "甲", content: "同正文" },
+			{ comment: "乙", content: "同正文" },
+		] }), "utf8");
+		const host = { cwd, isStreaming: () => false, softRefreshConfig: async () => undefined } as never;
+		server = createServer((req, res) => { void handleApiRequest(req, res, host); });
+		await new Promise<void>((resolve, reject) => {
+			server!.once("error", reject);
+			server!.listen(0, "127.0.0.1", resolve);
+		});
+		const address = server.address();
+		assert.ok(address && typeof address !== "string");
+		const base = `http://127.0.0.1:${address.port}`;
+		const listed = await fetch(`${base}/api/lorebook?path=${encodeURIComponent(rel)}`);
+		const listing = await listed.json() as { entries: Array<{ entryId: string; comment: string }> };
+		const target = listing.entries.find((entry) => entry.comment === "乙")!;
+		const response = await fetch(`${base}/api/lorebook/toggle`, {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({ entryId: target.entryId, enabled: false }),
+		});
+		assert.equal(response.status, 200, await response.text());
+		const savedEntries = loadLorebookFile(path);
+		const savedTarget = savedEntries.find((entry) => entry.comment === "乙")!;
+		const config = JSON.parse(readFileSync(join(cwd, "liyuan.config.json"), "utf8")) as { disabledLore: string[] };
+		assert.ok(savedTarget.entryId && savedTarget.entryId !== target.entryId);
+		assert.ok(config.disabledLore.includes(`lore:off:${savedTarget.entryId}`));
+		assert.equal(applyDisabledLore(savedEntries, config.disabledLore).find((entry) => entry.comment === "乙")?.enabled, false);
+		const raw = JSON.parse(readFileSync(path, "utf8")) as { entries: unknown[] };
+		writeFileSync(path, JSON.stringify({ entries: [...raw.entries].reverse() }), "utf8");
+		assert.equal(applyDisabledLore(loadLorebookFile(path), config.disabledLore).find((entry) => entry.comment === "乙")?.enabled, false);
+	} finally {
+		if (server?.listening) await new Promise<void>((resolve, reject) => server!.close((error) => error ? reject(error) : resolve()));
+		rmSync(cwd, { recursive: true, force: true });
+	}
+});
+
+test("完全相同且没有稳定 ID 的数组条目拒绝修改与删除", () => {
+	const dir = mkdtempSync(join(tmpdir(), "liyuan-lore-ambiguous-"));
+	try {
+		const path = join(dir, "array.json");
+		const row = { comment: "重叠", keys: ["同"], content: "完全相同" };
+		writeFileSync(path, JSON.stringify({ entries: [row, { ...row }] }), "utf8");
+		const before = readFileSync(path, "utf8");
+		const [first] = loadLorebookFile(path);
+		assert.equal(patchLorebookFileEntry(path, first!.entryId!, { comment: "不能猜" }), null);
+		assert.equal(deleteLorebookFileEntry(path, first!.entryId!), null);
+		assert.equal(readFileSync(path, "utf8"), before);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}

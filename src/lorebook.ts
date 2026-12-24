@@ -46,6 +46,11 @@ export function applyDisabledLore(entries: LorebookEntry[], disabled: string[] |
 			const override = values.has(`lore:on:${id}`) ? true : values.has(`lore:off:${id}`) ? false : undefined;
 			if (override !== undefined) return { ...entry, enabled: override };
 		}
+		const legacyId = legacyArrayEntryIds.get(entry);
+		if (legacyId) {
+			const legacyOverride = values.has(`lore:on:${legacyId}`) ? true : values.has(`lore:off:${legacyId}`) ? false : undefined;
+			if (legacyOverride !== undefined) return { ...entry, enabled: legacyOverride };
+		}
 		return values.has(loreFingerprint(entry.content)) ? { ...entry, enabled: false } : entry;
 	});
 }
@@ -66,25 +71,55 @@ function asStringArray(v: unknown): string[] {
 	return v.filter((x): x is string => typeof x === "string" && x.trim().length > 0);
 }
 
+/** `normalizeEntries` 为数组产生的新 ID 仍接受旧 index 覆盖，直到写操作迁移它。 */
+const legacyArrayEntryIds = new WeakMap<LorebookEntry, string>();
+
+type ArrayEntryRow = { entry: Record<string, unknown>; index: number; key: string; legacyKey: string; ambiguous: boolean };
+
+function arrayEntryRows(entries: unknown[]): ArrayEntryRow[] {
+	const rows = entries.flatMap((entry, index) => {
+		if (!entry || typeof entry !== "object" || Array.isArray(entry)) return [];
+		const item = entry as Record<string, unknown>;
+		const legacyKey = `index:${index}`;
+		const rawId = item.liyuan_id;
+		if (typeof rawId === "string" && rawId.trim()) {
+			return [{ entry: item, index, legacyKey, key: rawId.startsWith("index:") ? rawId : `id:${rawId}`, ambiguous: false }];
+		}
+		const hash = createHash("sha256").update(JSON.stringify(item)).digest("hex");
+		return [{ entry: item, index, legacyKey, key: `raw:${hash}`, ambiguous: false }];
+	});
+	const totals = new Map<string, number>();
+	for (const row of rows) if (row.key.startsWith("raw:")) totals.set(row.key, (totals.get(row.key) ?? 0) + 1);
+	const seen = new Map<string, number>();
+	for (const row of rows) {
+		if (!row.key.startsWith("raw:") || totals.get(row.key) === 1) continue;
+		const ordinal = seen.get(row.key) ?? 0;
+		seen.set(row.key, ordinal + 1);
+		row.key = `ambiguous:${row.key.slice(4)}:${ordinal}`;
+		row.ambiguous = true;
+	}
+	return rows;
+}
+
+function loreEntryId(pathKey: string, key: string): string {
+	return JSON.stringify([pathKey, key.startsWith("key:") || key.startsWith("id:") || key.startsWith("index:") || key.startsWith("raw:") || key.startsWith("ambiguous:") ? key : `id:${key}`]);
+}
+
 /**
  * 归一化一组条目。兼容两种字段命名：
  * - ST world info: key / keysecondary / disable / order，entries 是 uid→entry 的对象
  * - 卡内嵌 book (V2/V3): keys / secondary_keys / enabled / insertion_order，entries 是数组
  */
 export function normalizeEntries(entries: unknown, sourcePath?: string): LorebookEntry[] {
-	let list: Array<{ entry: Record<string, unknown>; key: string }> = [];
+	let list: Array<{ entry: Record<string, unknown>; key: string; legacyKey?: string }> = [];
 	if (Array.isArray(entries)) {
-		list = entries.flatMap((entry, index) => {
-			if (!entry || typeof entry !== "object") return [];
-			const rawKey = (entry as Record<string, unknown>).liyuan_id;
-			return [{ entry: entry as Record<string, unknown>, key: typeof rawKey === "string" && rawKey.startsWith("index:") ? rawKey : `index:${index}` }];
-		});
+		list = arrayEntryRows(entries).map((row) => ({ entry: row.entry, key: row.key, legacyKey: row.legacyKey }));
 	} else if (entries && typeof entries === "object") {
 		list = Object.entries(entries).flatMap(([key, entry]) =>
-			entry && typeof entry === "object" ? [{ entry: entry as Record<string, unknown>, key: `key:${key}` }] : [],
+			entry && typeof entry === "object" && !Array.isArray(entry) ? [{ entry: entry as Record<string, unknown>, key: `key:${key}` }] : [],
 		);
 	}
-	return list.map(({ entry: e, key }, i) => {
+	return list.map(({ entry: e, key, legacyKey }, i) => {
 		const keys = asStringArray(e.keys).length ? asStringArray(e.keys) : asStringArray(e.key);
 		const secondary = asStringArray(e.secondary_keys).length
 			? asStringArray(e.secondary_keys)
@@ -129,8 +164,8 @@ export function normalizeEntries(entries: unknown, sourcePath?: string): Loreboo
 					: typeof ext?.outletName === "string"
 						? ext.outletName
 						: "";
-		return {
-			...(sourcePath ? { entryId: JSON.stringify([sourcePath.replace(/\\/g, "/"), typeof e.liyuan_id === "string" && e.liyuan_id ? e.liyuan_id.startsWith("index:") ? e.liyuan_id : `id:${e.liyuan_id}` : key]) } : {}),
+		const normalized: LorebookEntry = {
+			...(sourcePath ? { entryId: loreEntryId(sourcePath.replace(/\\/g, "/"), key) } : {}),
 			uid,
 			keys,
 			secondaryKeys: secondary,
@@ -145,6 +180,8 @@ export function normalizeEntries(entries: unknown, sourcePath?: string): Loreboo
 			...(role !== undefined ? { role } : {}),
 			...(rawOutlet ? { outletName: rawOutlet } : {}),
 		};
+		if (sourcePath && legacyKey) legacyArrayEntryIds.set(normalized, loreEntryId(sourcePath.replace(/\\/g, "/"), legacyKey));
+		return normalized;
 	});
 }
 
@@ -231,28 +268,25 @@ export function patchLorebookFileEntry(
 	path: string,
 	entryIdOrFingerprint: string,
 	patch: LoreEntryPatch,
-): { entry: LorebookEntry; newFingerprint: string } | null {
+): { entry: LorebookEntry; newFingerprint: string; entryIdMap?: Record<string, string> } | null {
 	const json = readJsonFile(path) as Record<string, unknown>;
 	const raw = json.entries;
 	if (raw == null) return null;
 
 	const pathKey = path.replace(/\\/g, "/");
-	const idFor = (entry: Record<string, unknown>, key: string) =>
-		JSON.stringify([pathKey, key.startsWith("key:") ? key : typeof entry.liyuan_id === "string" && entry.liyuan_id ? entry.liyuan_id.startsWith("index:") ? entry.liyuan_id : `id:${entry.liyuan_id}` : key]);
-	const rawEntries: Array<{ key: string; entry: Record<string, unknown>; index?: number }> = Array.isArray(raw)
-		? raw.flatMap((entry, index) => {
-			if (!entry || typeof entry !== "object") return [];
-			const item = entry as Record<string, unknown>;
-			return [{ key: typeof item.liyuan_id === "string" && item.liyuan_id.startsWith("index:") ? item.liyuan_id : `index:${index}`, entry: item, index }];
-		})
+	const idFor = (_entry: Record<string, unknown>, key: string) => loreEntryId(pathKey, key);
+	const arrayRows = Array.isArray(raw) ? arrayEntryRows(raw) : [];
+	const rawEntries: Array<{ key: string; entry: Record<string, unknown>; index?: number; legacyKey?: string; ambiguous?: boolean }> = Array.isArray(raw)
+		? arrayRows.map((row) => ({ ...row }))
 		: raw && typeof raw === "object"
-			? Object.entries(raw).flatMap(([key, entry]) => entry && typeof entry === "object" ? [{ key: `key:${key}`, entry: entry as Record<string, unknown> }] : [])
+			? Object.entries(raw).flatMap(([key, entry]) => entry && typeof entry === "object" && !Array.isArray(entry) ? [{ key: `key:${key}`, entry: entry as Record<string, unknown> }] : [])
 			: [];
-	const matching = rawEntries.filter(({ key, entry }) => {
-		if (idFor(entry, key) === entryIdOrFingerprint) return true;
-		return !entryIdOrFingerprint.startsWith("[") && typeof entry.content === "string" && loreFingerprint(entry.content) === entryIdOrFingerprint;
-	});
-	if (matching.length !== 1) return null;
+	const matching = rawEntries.filter(({ key, entry, legacyKey }) =>
+		idFor(entry, key) === entryIdOrFingerprint ||
+		(legacyKey ? idFor(entry, legacyKey) === entryIdOrFingerprint : false) ||
+		(!entryIdOrFingerprint.startsWith("[") && typeof entry.content === "string" && loreFingerprint(entry.content) === entryIdOrFingerprint),
+	);
+	if (matching.length !== 1 || matching[0]!.ambiguous) return null;
 	const target = matching[0]!;
 
 	const applyToRaw = (e: Record<string, unknown>): Record<string, unknown> => {
@@ -293,14 +327,22 @@ export function patchLorebookFileEntry(
 
 	let found: LorebookEntry | null = null;
 	let newFp = typeof target.entry.content === "string" ? loreFingerprint(target.entry.content) : "";
+	let entryIdMap: Record<string, string> = {};
 	if (Array.isArray(raw)) {
 		const list = raw.map((item, index) => {
-			if (!item || typeof item !== "object") return item;
+			if (!item || typeof item !== "object" || Array.isArray(item)) return item;
 			const source = item as Record<string, unknown>;
-			const stable = { ...source, liyuan_id: typeof source.liyuan_id === "string" && source.liyuan_id ? source.liyuan_id : `index:${index}` };
+			const row = arrayRows.find((candidate) => candidate.index === index)!;
+			const oldId = idFor(source, row.key);
+			const legacyId = idFor(source, row.legacyKey);
+			const stableId = typeof source.liyuan_id === "string" && source.liyuan_id && !source.liyuan_id.startsWith("index:") ? source.liyuan_id : randomUUID();
+			const stable = { ...source, liyuan_id: stableId };
+			const nextId = idFor(stable, `id:${stableId}`);
+			entryIdMap[oldId] = nextId;
+			entryIdMap[legacyId] = nextId;
 			if (index !== target.index) return stable;
 			const patched = applyToRaw(stable);
-			found = { ...normalizeEntries([patched], path)[0]!, entryId: idFor(patched, `index:${index}`) };
+			found = { ...normalizeEntries([patched], path)[0]!, entryId: nextId };
 			newFp = loreFingerprint(found.content);
 			return patched;
 		});
@@ -320,41 +362,51 @@ export function patchLorebookFileEntry(
 	}
 	if (!found) return null;
 	writeFileSync(path, `${JSON.stringify(json, null, "\t")}\n`, "utf8");
-	return { entry: found, newFingerprint: newFp };
+	return { entry: found, newFingerprint: newFp, ...(Object.keys(entryIdMap).length ? { entryIdMap } : {}) };
 }
 
 /** 按稳定身份删除一个条目；旧内容指纹仅在文件中唯一时兼容。 */
-export function deleteLorebookFileEntry(path: string, entryIdOrFingerprint: string): LorebookEntry | null {
+export function deleteLorebookFileEntry(path: string, entryIdOrFingerprint: string): (LorebookEntry & { entryIdMap?: Record<string, string> }) | null {
 	const json = readJsonFile(path) as Record<string, unknown>;
 	const raw = json.entries;
 	if (raw == null) return null;
 
 	const pathKey = path.replace(/\\/g, "/");
-	const idFor = (entry: Record<string, unknown>, key: string) =>
-		JSON.stringify([pathKey, key.startsWith("key:") ? key : typeof entry.liyuan_id === "string" && entry.liyuan_id ? entry.liyuan_id.startsWith("index:") ? entry.liyuan_id : `id:${entry.liyuan_id}` : key]);
-	const entries: Array<{ key: string; entry: Record<string, unknown>; index?: number }> = Array.isArray(raw)
-		? raw.flatMap((entry, index) => {
-			if (!entry || typeof entry !== "object") return [];
-			const item = entry as Record<string, unknown>;
-			return [{ key: typeof item.liyuan_id === "string" && item.liyuan_id.startsWith("index:") ? item.liyuan_id : `index:${index}`, entry: item, index }];
-		})
+	const idFor = (_entry: Record<string, unknown>, key: string) => loreEntryId(pathKey, key);
+	const arrayRows = Array.isArray(raw) ? arrayEntryRows(raw) : [];
+	const entries: Array<{ key: string; entry: Record<string, unknown>; index?: number; legacyKey?: string; ambiguous?: boolean }> = Array.isArray(raw)
+		? arrayRows.map((row) => ({ ...row }))
 		: raw && typeof raw === "object"
-			? Object.entries(raw).flatMap(([key, entry]) => entry && typeof entry === "object" ? [{ key: `key:${key}`, entry: entry as Record<string, unknown> }] : [])
+			? Object.entries(raw).flatMap(([key, entry]) => entry && typeof entry === "object" && !Array.isArray(entry) ? [{ key: `key:${key}`, entry: entry as Record<string, unknown> }] : [])
 			: [];
-	const matching = entries.filter(({ key, entry }) =>
+	const matching = entries.filter(({ key, entry, legacyKey }) =>
 		idFor(entry, key) === entryIdOrFingerprint ||
+		(legacyKey ? idFor(entry, legacyKey) === entryIdOrFingerprint : false) ||
 		(!entryIdOrFingerprint.startsWith("[") && typeof entry.content === "string" && loreFingerprint(entry.content) === entryIdOrFingerprint),
 	);
-	if (matching.length !== 1) return null;
+	if (matching.length !== 1 || matching[0]!.ambiguous) return null;
 	const target = matching[0]!;
 	const removed = { ...normalizeEntries([target.entry], path)[0]!, entryId: idFor(target.entry, target.key) };
+	let entryIdMap: Record<string, string> = {};
 	if (Array.isArray(raw)) {
-		const idx = target.index!;
+		const removedIndex = target.index!;
+		const removedId = idFor(target.entry, target.key);
+		const removedLegacyId = idFor(target.entry, target.legacyKey!);
+		entryIdMap[removedId] = "";
+		entryIdMap[removedLegacyId] = "";
 		json.entries = raw.flatMap((entry, index) => {
-			if (index === idx) return [];
-			if (!entry || typeof entry !== "object") return [entry];
+			if (index === removedIndex) return [];
+			if (!entry || typeof entry !== "object" || Array.isArray(entry)) return [entry];
 			const item = entry as Record<string, unknown>;
-			return [{ ...item, liyuan_id: typeof item.liyuan_id === "string" && item.liyuan_id ? item.liyuan_id : `index:${index}` }];
+			const row = arrayRows.find((candidate) => candidate.index === index)!;
+			const oldId = idFor(item, row.key);
+			const legacyId = idFor(item, row.legacyKey);
+			const stableId = typeof item.liyuan_id === "string" && item.liyuan_id && !item.liyuan_id.startsWith("index:") ? item.liyuan_id : randomUUID();
+			const stable = { ...item, liyuan_id: stableId };
+			const nextId = idFor(stable, `id:${stableId}`);
+			entryIdMap[oldId] = nextId;
+			entryIdMap[legacyId] = nextId;
+			return [stable];
 		});
 	} else if (raw && typeof raw === "object") {
 		const obj = { ...(raw as Record<string, unknown>) };
@@ -365,7 +417,7 @@ export function deleteLorebookFileEntry(path: string, entryIdOrFingerprint: stri
 	}
 
 	writeFileSync(path, `${JSON.stringify(json, null, "\t")}\n`, "utf8");
-	return removed;
+	return { ...removed, ...(Object.keys(entryIdMap).length ? { entryIdMap } : {}) };
 }
 
 /** 新增条目的输入（面板「加一条」与 agent 写书共用） */
