@@ -843,6 +843,32 @@ export class SessionManager {
         this._appendEntry(entry);
         return entry.id;
     }
+    /** Append and flush a custom entry, rolling back in-memory indexes if persistence fails. */
+    appendCustomEntryAndFlush(customType, data) {
+        const previousLeafId = this.leafId;
+        const previousLength = this.fileEntries.length;
+        const entry = {
+            type: "custom",
+            customType,
+            data,
+            id: generateId(this.byId),
+            parentId: previousLeafId,
+            timestamp: new Date().toISOString(),
+        };
+        try {
+            this._appendEntry(entry);
+            this.flush();
+            return entry.id;
+        }
+        catch (error) {
+            if (this.fileEntries.length > previousLength && this.fileEntries.at(-1)?.id === entry.id) {
+                this.fileEntries.pop();
+            }
+            this.byId.delete(entry.id);
+            this.leafId = previousLeafId;
+            throw error;
+        }
+    }
     /** Append a session info entry (e.g., display name). Returns entry id. */
     appendSessionInfo(name) {
         const sanitizedName = name.replace(/[\r\n]+/g, " ").trim();
