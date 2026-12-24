@@ -283,7 +283,7 @@ export function patchLorebookFileEntry(
 			: [];
 	const matching = rawEntries.filter(({ key, entry, legacyKey }) =>
 		idFor(entry, key) === entryIdOrFingerprint ||
-		(legacyKey ? idFor(entry, legacyKey) === entryIdOrFingerprint : false) ||
+		(legacyKey && !key.startsWith("id:") ? idFor(entry, legacyKey) === entryIdOrFingerprint : false) ||
 		(!entryIdOrFingerprint.startsWith("[") && typeof entry.content === "string" && loreFingerprint(entry.content) === entryIdOrFingerprint),
 	);
 	if (matching.length !== 1 || matching[0]!.ambiguous) return null;
@@ -381,7 +381,7 @@ export function deleteLorebookFileEntry(path: string, entryIdOrFingerprint: stri
 			: [];
 	const matching = entries.filter(({ key, entry, legacyKey }) =>
 		idFor(entry, key) === entryIdOrFingerprint ||
-		(legacyKey ? idFor(entry, legacyKey) === entryIdOrFingerprint : false) ||
+		(legacyKey && !key.startsWith("id:") ? idFor(entry, legacyKey) === entryIdOrFingerprint : false) ||
 		(!entryIdOrFingerprint.startsWith("[") && typeof entry.content === "string" && loreFingerprint(entry.content) === entryIdOrFingerprint),
 	);
 	if (matching.length !== 1 || matching[0]!.ambiguous) return null;

@@ -5773,8 +5773,8 @@ async function routeApiRequest(req: IncomingMessage, res: ServerResponse, host: 
 			}
 			/**
 			 * 删除条目：从源文件（独立世界书 / agent 补充设定）里移除该条。
-			 * 与 PUT 同一寻址方式：按指纹扫全部书文件 + 补充设定，命中哪本删哪本。
-			 * 传 ?path= 时只在该文件内删（避免多本书含同指纹条目时误删别本）。
+			 * 与 PUT 同一寻址方式：按稳定条目身份定位世界书文件或补充设定。
+			 * 传 ?path= 时只在该文件内删；旧指纹仅在条目唯一时兼容。
 			 */
 			case "DELETE /api/lorebook/entry": {
 				if (refuseWhileStreaming()) return true;
@@ -5786,7 +5786,7 @@ async function routeApiRequest(req: IncomingMessage, res: ServerResponse, host: 
 				const r = deleteLoreEntryAnywhere(host.cwd, config, entryId, pathQ || undefined);
 				if (!r) throw new Error(t("未找到该条目（世界书可能已更换，或条目不在可写文件中）"));
 				await host.softRefreshConfig();
-				host.notify("info", t("已删除条目「{title}」", { title: r.entry.comment || r.entry.keys[0] || fp }));
+				host.notify("info", t("已删除条目「{title}」", { title: r.entry.comment || r.entry.keys[0] || entryId }));
 				sendJson(res, 200, { ok: true, comment: r.entry.comment, path: r.path });
 				return true;
 			}
@@ -5838,6 +5838,9 @@ async function routeApiRequest(req: IncomingMessage, res: ServerResponse, host: 
 						break;
 					}
 				}
+				if (resolvedEntryIds.length === 0 && legacyFingerprints.length === 0) {
+					throw new Error(t("未找到该条目（世界书可能已更换，或条目不在可写文件中）"));
+				}
 				const remappedDisabled = remapLoreDisabledOverrides(config.disabledLore, entryIdMap);
 				const disabled = new Set(toggleDisabledLore(remappedDisabled, resolvedEntryIds, body.enabled === true));
 				for (const fingerprint of legacyFingerprints) {
@@ -5859,7 +5862,7 @@ async function routeApiRequest(req: IncomingMessage, res: ServerResponse, host: 
 				if ((next.disabledLore as string[]).length === 0) delete next.disabledLore;
 				writeJsonWithBackup(configPath(host.cwd), next);
 				await host.softRefreshConfig(); // constant 条目影响 system prompt，必须重装
-				sendJson(res, 200, { ok: true, count: resolvedEntryIds.length + legacyFingerprints.length });
+				sendJson(res, 200, { ok: true, count: resolvedEntryIds.length + legacyFingerprints.length, entryIds: resolvedEntryIds });
 				return true;
 			}
 			// 导出：?path=按书导出（原样内容）；缺省导出合并结果（agent 补充的正典也有了带走的路）

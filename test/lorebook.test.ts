@@ -140,6 +140,11 @@ test("数组世界书身份跨重排稳定，并迁移旧停用覆盖", () => {
 		const reversed = { entries: [...stored.entries].reverse() };
 		writeFileSync(path, JSON.stringify(reversed), "utf8");
 		assert.equal(loadLorebookFile(path).find((entry) => entry.entryId === updated.entry.entryId)?.comment, "甲已修改");
+		const persisted = readFileSync(path, "utf8");
+		const staleIndexId = JSON.stringify([path.replace(/\\/g, "/"), "index:0"]);
+		assert.equal(patchLorebookFileEntry(path, staleIndexId, { comment: "不能按旧位置改写" }), null);
+		assert.equal(deleteLorebookFileEntry(path, staleIndexId), null);
+		assert.equal(readFileSync(path, "utf8"), persisted, "持久化后不再按旧数组位置接受写操作");
 		const deletePath = join(cwd, "assets/lorebooks/delete-array.json");
 		writeFileSync(deletePath, JSON.stringify({ entries: [first, second] }), "utf8");
 		const deleteTarget = loadLorebookFile(deletePath)[1]!;
@@ -187,7 +192,7 @@ test("数组世界书启停会持久化 ID，并在重排后保持目标状态",
 			{ comment: "甲", content: "同正文" },
 			{ comment: "乙", content: "同正文" },
 		] }), "utf8");
-		const host = { cwd, isStreaming: () => false, softRefreshConfig: async () => undefined } as never;
+		const host = { cwd, isStreaming: () => false, softRefreshConfig: async () => undefined, notify: () => undefined } as never;
 		server = createServer((req, res) => { void handleApiRequest(req, res, host); });
 		await new Promise<void>((resolve, reject) => {
 			server!.once("error", reject);
@@ -204,16 +209,46 @@ test("数组世界书启停会持久化 ID，并在重排后保持目标状态",
 			headers: { "content-type": "application/json" },
 			body: JSON.stringify({ entryId: target.entryId, enabled: false }),
 		});
-		assert.equal(response.status, 200, await response.text());
+		const toggled = await response.json() as { entryIds: string[] };
+		assert.equal(response.status, 200, JSON.stringify(toggled));
 		const savedEntries = loadLorebookFile(path);
 		const savedTarget = savedEntries.find((entry) => entry.comment === "乙")!;
 		const config = JSON.parse(readFileSync(join(cwd, "liyuan.config.json"), "utf8")) as { disabledLore: string[] };
 		assert.ok(savedTarget.entryId && savedTarget.entryId !== target.entryId);
+		assert.deepEqual(toggled.entryIds, [savedTarget.entryId], "启停回传首次写入后的持久身份");
 		assert.ok(config.disabledLore.includes(`lore:off:${savedTarget.entryId}`));
 		assert.equal(applyDisabledLore(savedEntries, config.disabledLore).find((entry) => entry.comment === "乙")?.enabled, false);
 		const raw = JSON.parse(readFileSync(path, "utf8")) as { entries: unknown[] };
 		writeFileSync(path, JSON.stringify({ entries: [...raw.entries].reverse() }), "utf8");
 		assert.equal(applyDisabledLore(loadLorebookFile(path), config.disabledLore).find((entry) => entry.comment === "乙")?.enabled, false);
+		const enableResponse = await fetch(`${base}/api/lorebook/toggle`, {
+			method: "POST", headers: { "content-type": "application/json" },
+			body: JSON.stringify({ entryId: toggled.entryIds[0], enabled: true }),
+		});
+		assert.equal(enableResponse.status, 200, await enableResponse.text());
+		const enabledConfig = JSON.parse(readFileSync(join(cwd, "liyuan.config.json"), "utf8")) as { disabledLore: string[] };
+		assert.ok(applyDisabledLore(loadLorebookFile(path), enabledConfig.disabledLore).every((entry) => entry.enabled), "重排后用回传身份重新启用，不能只更新页面状态");
+		const beforeStale = readFileSync(path, "utf8");
+		const stale = await fetch(`${base}/api/lorebook/toggle`, {
+			method: "POST", headers: { "content-type": "application/json" },
+			body: JSON.stringify({ entryId: target.entryId, enabled: false }),
+		});
+		assert.equal(stale.status, 400, await stale.text());
+		assert.equal(readFileSync(path, "utf8"), beforeStale);
+		writeFileSync(path, JSON.stringify({ entries: [{ content: "没有标题和关键词" }] }), "utf8");
+		const unnamed = loadLorebookFile(path)[0]!;
+		const deleted = await fetch(`${base}/api/lorebook/entry?id=${encodeURIComponent(unnamed.entryId!)}&path=${encodeURIComponent(rel)}`, { method: "DELETE" });
+		assert.equal(deleted.status, 200, await deleted.text());
+		assert.deepEqual(loadLorebookFile(path), []);
+		const duplicate = { content: "完全相同且不可区分" };
+		writeFileSync(path, JSON.stringify({ entries: [duplicate, duplicate] }), "utf8");
+		const ambiguousBefore = readFileSync(path, "utf8");
+		const ambiguous = await fetch(`${base}/api/lorebook/toggle`, {
+			method: "POST", headers: { "content-type": "application/json" },
+			body: JSON.stringify({ entryId: loadLorebookFile(path)[0]!.entryId, enabled: false }),
+		});
+		assert.equal(ambiguous.status, 400, await ambiguous.text());
+		assert.equal(readFileSync(path, "utf8"), ambiguousBefore);
 	} finally {
 		if (server?.listening) await new Promise<void>((resolve, reject) => server!.close((error) => error ? reject(error) : resolve()));
 		rmSync(cwd, { recursive: true, force: true });

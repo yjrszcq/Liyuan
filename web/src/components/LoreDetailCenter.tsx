@@ -88,8 +88,8 @@ export function LoreDetailCenter({
 	// 启停条目
 	const handleToggle = (enabled: boolean) => {
 		run(async () => {
-			await apiPost("/api/lorebook/toggle", { entryId: entry.entryId, enabled });
-			setEntry((prev) => ({ ...prev, enabled }));
+			const res = await apiPost<{ entryIds: string[] }>("/api/lorebook/toggle", { entryId: entry.entryId, enabled });
+			setEntry((prev) => ({ ...prev, entryId: res.entryIds[0]!, enabled }));
 			bumpWatchPanels();
 		}, enabled ? t("已启用该条目") : t("已停用该条目"));
 	};
