@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { mergeEntries } from "../src/lorebook.ts";
 import {
 	applyMacros,
 	exportCardFile,
@@ -49,13 +50,35 @@ test("JSON 角色卡解析，与 PNG 内容一致", () => {
 	}
 });
 
-test("卡内嵌 character_book 归一化", () => {
+ test("卡内嵌 character_book 归一化", () => {
 	const card = loadCardFile(asset(CARD_JSON));
 	assert.ok(card.book.length >= 1, "应有内嵌世界书条目");
 	const inn = card.book.find((e) => e.keys.includes("听雨轩"));
 	assert.ok(inn, "应包含 听雨轩 条目");
 	assert.ok(inn.enabled);
 	assert.ok(inn.content.length > 50);
+});
+
+test("不同卡片的同正文内嵌世界书条目保留独立身份", () => {
+	const dir = mkdtempSync(join(tmpdir(), "liyuan-card-lore-id-"));
+	try {
+		const raw = JSON.stringify({
+			name: "测试卡",
+			character_book: { entries: [{ uid: 1, keys: ["same"], content: "共享正文" }] },
+		});
+		const firstPath = join(dir, "first.json");
+		const secondPath = join(dir, "second.json");
+		writeFileSync(firstPath, raw);
+		writeFileSync(secondPath, raw);
+		const first = loadCardFile(firstPath).book[0]!;
+		const second = loadCardFile(secondPath).book[0]!;
+		assert.ok(first.entryId);
+		assert.ok(second.entryId);
+		assert.notEqual(first.entryId, second.entryId);
+		assert.equal(mergeEntries([first], [second]).length, 2);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
 });
 
 test("V1 极简卡（顶层字段、无 spec）", () => {

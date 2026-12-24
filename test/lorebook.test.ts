@@ -18,11 +18,11 @@ import {
 	scanEntries,
 	searchEntries,
 } from "../src/lorebook.ts";
-import { patchLoreEntryAnywhere } from "../server/rest.ts";
+import { deleteLoreEntryAnywhere, patchLoreEntryAnywhere } from "../server/rest.ts";
 
 const bookPath = fileURLToPath(new URL("../assets/lorebooks/Mistvale.json", import.meta.url));
 
-	test("旧停用指纹下编辑重复正文条目：目标状态不因正文变化而复活", () => {
+ test("旧停用指纹下编辑重复正文条目：目标状态不因正文变化而复活", () => {
 	const cwd = mkdtempSync(join(tmpdir(), "liyuan-lore-migrate-"));
 	try {
 		const rel = "assets/lorebooks/duplicate.json";
@@ -44,7 +44,34 @@ const bookPath = fileURLToPath(new URL("../assets/lorebooks/Mistvale.json", impo
 	}
 });
 
-	test("世界书条目身份：重复正文按来源键区分，修改正文后身份保持稳定", () => {
+ test("删除唯一条目清理旧停用指纹，跨世界书重复时保留它", () => {
+	const cwd = mkdtempSync(join(tmpdir(), "liyuan-lore-delete-"));
+	try {
+		const firstRel = "assets/lorebooks/first.json";
+		const secondRel = "assets/lorebooks/second.json";
+		mkdirSync(join(cwd, "assets/lorebooks"), { recursive: true });
+		const raw = (uid: number) => JSON.stringify({ entries: {
+			entry: { uid, comment: "同正文", key: ["same"], content: "相同正文" },
+		} });
+		writeFileSync(join(cwd, firstRel), raw(1), "utf8");
+		writeFileSync(join(cwd, secondRel), raw(2), "utf8");
+		const fingerprint = loreFingerprint("相同正文");
+		const config = { card: "cards/test.json", lorebooks: [firstRel, secondRel], disabledLore: [fingerprint] } as Parameters<typeof deleteLoreEntryAnywhere>[1];
+		const first = loadLorebookFile(join(cwd, firstRel))[0]!;
+		assert.ok(deleteLoreEntryAnywhere(cwd, config, first.entryId!, firstRel));
+		const afterFirstDelete = JSON.parse(readFileSync(join(cwd, "liyuan.config.json"), "utf8")) as { disabledLore: string[] };
+		assert.ok(afterFirstDelete.disabledLore.includes(fingerprint), "另一世界书的同正文条目仍由旧指纹保持停用");
+
+		const second = loadLorebookFile(join(cwd, secondRel))[0]!;
+		assert.ok(deleteLoreEntryAnywhere(cwd, { ...config, disabledLore: [fingerprint] }, second.entryId!, secondRel));
+		const afterLastDelete = JSON.parse(readFileSync(join(cwd, "liyuan.config.json"), "utf8")) as { disabledLore?: string[] };
+		assert.ok(!afterLastDelete.disabledLore?.includes(fingerprint), "删除最后一个匹配条目后应移除旧停用记录");
+	} finally {
+		rmSync(cwd, { recursive: true, force: true });
+	}
+});
+
+test("世界书条目身份：重复正文按来源键区分，修改正文后身份保持稳定", () => {
 	const dir = mkdtempSync(join(tmpdir(), "liyuan-lore-id-"));
 	try {
 		const objectPath = join(dir, "object.json");

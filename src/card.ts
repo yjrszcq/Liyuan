@@ -74,7 +74,7 @@ function strArray(v: unknown): string[] {
  * 兼容：V3/V2（字段在 .data）、V1 与 ST 旧导出（字段在顶层）。
  * 顶层与 data 同时存在时以 data 为准。
  */
-export function normalizeCard(input: unknown): CharacterCard {
+export function normalizeCard(input: unknown, sourcePath?: string): CharacterCard {
 	if (!input || typeof input !== "object") {
 		throw new Error("角色卡 JSON 不是对象");
 	}
@@ -91,7 +91,7 @@ export function normalizeCard(input: unknown): CharacterCard {
 	const rawBook = pick("character_book");
 	if (rawBook && typeof rawBook === "object") {
 		const entries = (rawBook as Record<string, unknown>).entries;
-		book = normalizeEntries(entries);
+		book = normalizeEntries(entries, sourcePath ? `${sourcePath}#character_book` : undefined);
 	}
 
 	return {
@@ -114,9 +114,9 @@ export function normalizeCard(input: unknown): CharacterCard {
 export function loadCardFile(path: string): CharacterCard {
 	const buf = readFileSync(path);
 	if (buf.length >= 8 && buf.subarray(0, 8).equals(PNG_SIGNATURE)) {
-		return normalizeCard(readCardJsonFromPng(buf));
+		return normalizeCard(readCardJsonFromPng(buf), path);
 	}
-	return normalizeCard(JSON.parse(buf.toString("utf8")));
+	return normalizeCard(JSON.parse(buf.toString("utf8")), path);
 }
 
 // ---------- 卡字段写回（PLAN-PANELS-V2 §2.2：JSON 与 PNG tEXt 均可） ----------

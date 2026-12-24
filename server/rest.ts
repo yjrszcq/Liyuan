@@ -1951,16 +1951,35 @@ export function deleteLoreEntryAnywhere(
 	entryId: string,
 	scope?: string,
 ): { entry: LorebookEntry; path: string } | null {
-	const targets = loreWriteTargets(cwd, config, scope).filter((abs) => existsSync(abs));
+	const loadedTargets = loreWriteTargets(cwd, config, scope)
+		.filter((abs) => existsSync(abs))
+		.map((abs) => ({ abs, entries: loadLorebookFile(abs) }));
 	if (!entryId.startsWith("[")) {
-		const matches = targets.flatMap((abs) => loadLorebookFile(abs).filter((entry) => loreFingerprint(entry.content) === entryId));
+		const matches = loadedTargets.flatMap(({ entries }) => entries.filter((entry) => loreFingerprint(entry.content) === entryId));
 		if (matches.length !== 1) return null;
 	}
-	for (const abs of targets) {
+	for (const { abs, entries } of loadedTargets) {
+		const before =
+			entries.find((entry) => entry.entryId === entryId) ??
+			(!entryId.startsWith("[") ? entries.find((entry) => loreFingerprint(entry.content) === entryId) : undefined);
+		if (!before) continue;
+		const fingerprint = loreFingerprint(before.content);
+		const knownPaths = new Set([
+			...loreWriteTargets(cwd, config),
+			...listLorebookFiles(cwd, config).map((book) => resolvePath(cwd, book.path)),
+		]);
+		const legacyUnique = [...knownPaths]
+			.filter((path) => existsSync(path))
+			.flatMap((path) => loadLorebookFile(path))
+			.filter((entry) => loreFingerprint(entry.content) === fingerprint).length === 1;
 		const removed = deleteLorebookFileEntry(abs, entryId);
 		if (!removed) continue;
 		if (removed.entryId && config.disabledLore?.length) {
-			const disabled = config.disabledLore.filter((value) => value !== `lore:on:${removed.entryId}` && value !== `lore:off:${removed.entryId}`);
+			const disabled = config.disabledLore.filter((value) =>
+				value !== `lore:on:${removed.entryId}` &&
+				value !== `lore:off:${removed.entryId}` &&
+				!(legacyUnique && value === fingerprint),
+			);
 			const next = { ...config } as Record<string, unknown>;
 			if (disabled.length) next.disabledLore = disabled;
 			else delete next.disabledLore;

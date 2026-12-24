@@ -66,13 +66,13 @@ export interface LoreDeps {
 		constant?: boolean;
 		book?: string;
 	}) => LoreEntryLike | null;
-	/** 改一条条目（按指纹，寻址范围＝书单全部世界书）；null = 哪本里都没这条 */
+	/** 改一条条目（按稳定 ID，寻址范围＝书单全部世界书）；null = 哪本里都没这条 */
 	updateLore?: (
-		fingerprint: string,
+		entryId: string,
 		patch: { title?: string; keys?: string[]; content?: string; constant?: boolean },
 	) => { entry: LoreEntryLike; newFingerprint: string; path?: string } | null;
-	/** 删一条条目（按指纹，同一寻址范围）；null = 未命中 */
-	deleteLore?: (fingerprint: string) => { entry: LoreEntryLike; path?: string } | null;
+	/** 删一条条目（按稳定 ID，同一寻址范围）；null = 未命中 */
+	deleteLore?: (entryId: string) => { entry: LoreEntryLike; path?: string } | null;
 	/** 列举全部条目（含停用的——列举的意义正是让 agent 看见能启停什么） */
 	listLore?: () => LoreEntryLike[];
 	/** 书单 + 当前挂载状态（`lorebook_files`） */
@@ -84,8 +84,8 @@ export interface LoreDeps {
 	) => { path: string; mounted: string[] } | null;
 	/** 挂载/卸载一本；返回挂载后的完整列表；抛错 = 路径不是有效世界书 */
 	mountBook?: (path: string, mounted: boolean) => string[];
-	/** 按内容指纹启停；返回实际生效的条数 */
-	toggleLore?: (fingerprints: string[], enabled: boolean) => number;
+	/** 按稳定条目 ID 启停；返回实际生效的条数 */
+	toggleLore?: (entryIds: string[], enabled: boolean) => number;
 	/** 条目内容 → 指纹（启停的持久键；由调用方注入避免 src/tools 依赖 crypto） */
 	fingerprint?: (content: string) => string;
 }
@@ -214,8 +214,8 @@ export const lorebookRead: ToolSpec<LoreDeps> = {
 	name: "lorebook_read", domain: "lore", mode: "read", surfaces: ["stage"], label: "读取世界书条目",
 	description: () =>
 		getUiLocale() === "en"
-			? "Read a lorebook entry's full text and source by ref or content fingerprint from lorebook_search/list. start/end are 0-based character offsets (end exclusive); omit for full text."
-			: "按 lorebook_search/list 给出的 ref 或内容指纹读取条目原文与来源。start/end 为从 0 开始的字符偏移，end 不含；省略即全文。",
+			? "Read a lorebook entry's full text and source by stable reference from lorebook_search/list. start/end are 0-based character offsets (end exclusive); omit for full text."
+			: "按 lorebook_search/list 给出的稳定引用读取条目原文与来源。start/end 为从 0 开始的字符偏移，end 不含；省略即全文。",
 	parameters: () => ({ type: "object", properties: { ref: { type: "string" }, start: { type: "integer", minimum: 0 }, end: { type: "integer", minimum: 0 } }, required: ["ref"] }),
 	async run(args, deps) {
 		const en = getUiLocale() === "en";
@@ -244,9 +244,9 @@ export const lorebookList: ToolSpec<LoreDeps> = {
 	label: "列举世界书条目",
 	description: () =>
 		getUiLocale() === "en"
-			? "List all lorebook entries (title / keywords / constant / disabled / fingerprint) for an overview or to obtain fingerprints for lorebook_toggle/update/delete. Use lorebook_search for full entry text."
-			: "列举设定集的全部条目（标题/关键词/是否常驻/是否已停用/指纹），用于纵览有哪些设定、" +
-				"或为 lorebook_toggle 取指纹。要查具体内容用 lorebook_search——本工具只给目录不给正文。",
+			? "List all lorebook entries (title / keywords / constant / disabled / stable ID) for an overview or to obtain IDs for lorebook_toggle/update/delete. Use lorebook_search for full entry text."
+			: "列举设定集的全部条目（标题/关键词/是否常驻/是否已停用/稳定条目 ID），用于纵览有哪些设定、" +
+				"或为 lorebook_toggle/update/delete 取条目 ID。要查具体内容用 lorebook_search——本工具只给目录不给正文。",
 	parameters: () => ({
 		type: "object",
 		properties: {
