@@ -1025,7 +1025,7 @@ try{
   // 楼层号只在当前会话内唯一，聊天及消息变量必须跟随会话身份。
   function chatVariableKey(ctx){
     var c=ctx||readRuntimeCtx()||{};
-    return c.sessionId?String(c.sessionId):JSON.stringify([c.card||"",c.chatId||""]);
+    return JSON.stringify([c.sessionId||"",c.card||"",c.chatId||""]);
   }
   function chatScopedVars(ctx){
     var sessions=g.__liyuanScopedVars.sessions||(g.__liyuanScopedVars.sessions={});
@@ -1233,6 +1233,10 @@ try{
       if("liyuanRuntimeContext" in d){
         var c=d.liyuanRuntimeContext;
         if(c&&typeof c==="object"){
+          try{
+            var pw=parentWin();
+            if(pw&&pw.__liyuanScopedVars&&typeof pw.__liyuanScopedVars==="object")g.__liyuanScopedVars=pw.__liyuanScopedVars;
+          }catch(eScope){}
           g.__liyuanRuntimeContext=c;
           if(typeof g.__liyuanSyncPresetFromCtx==="function"){
             try{g.__liyuanSyncPresetFromCtx(c);}catch(eSync){}

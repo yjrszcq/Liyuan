@@ -191,6 +191,7 @@ function createIframeSandbox(opts?: {
 	onRpc?: (action: string, params: Record<string, unknown>, rpcOpts: Record<string, unknown>) => Promise<unknown>;
 }) {
 	const storage = new Map<string, string>();
+	const listeners: Record<string, Array<(event: { data?: unknown }) => void>> = {};
 	const rpcCalls: Array<{ action: string; params: Record<string, unknown>; opts: Record<string, unknown> }> = [];
 	const parentSharedGlobals: Record<string, unknown> = {};
 	const runtimeCtx = {
@@ -214,6 +215,7 @@ function createIframeSandbox(opts?: {
 	const parentWin: Record<string, unknown> = opts?.parentWin ?? {
 		__liyuanRuntimeContext: runtimeCtx,
 		__liyuanVariables: { stat_data: opts?.mvuStatData ?? { 境界: "筑基", 灵石: 100 } },
+		__liyuanScopedVars: { sessions: {}, script: {}, character: {}, preset: {}, global: {}, extension: {} },
 		__liyuanSharedGlobals: parentSharedGlobals,
 		Liyuan: {
 			call: async (action: string, params: Record<string, unknown> = {}, rpcOpts: Record<string, unknown> = {}) => {
@@ -246,7 +248,9 @@ function createIframeSandbox(opts?: {
 				storage.set(k, String(v));
 			},
 		},
-		addEventListener: () => {},
+		addEventListener: (type: string, listener: (event: { data?: unknown }) => void) => {
+			(listeners[type] ??= []).push(listener);
+		},
 		setTimeout,
 		clearTimeout,
 		console,
@@ -275,7 +279,7 @@ function createIframeSandbox(opts?: {
 	vm.createContext(sandbox);
 	vm.runInContext(stripScriptTags(IFRAME_TAVERN_BRIDGE_SNIPPET), sandbox);
 	vm.runInContext(stripScriptTags(IFRAME_TAVERN_GLOBALS_SNIPPET), sandbox);
-	return { win: sandbox as Record<string, any>, rpcCalls, parentWin, storage };
+	return { win: sandbox as Record<string, any>, rpcCalls, parentWin, storage, listeners };
 }
 
 test("刀2：帧身份（getIframeName / getScriptId / 消息帧真实 getCurrentMessageId）与 SillyTavern.getContext()", async () => {
@@ -310,7 +314,7 @@ test("刀2：帧身份（getIframeName / getScriptId / 消息帧真实 getCurren
 	assert.equal(msgFrame0.win.CustomEngine.version, 3);
 });
 
-test("脚本变量 localStorage 按会话和角色卡隔离", () => {
+	test("脚本变量 localStorage 按会话和角色卡隔离", () => {
 	const { win, storage } = createIframeSandbox();
 	win.__liyuanAuthorVarsWrite("chat", { marker: "first" }, "merge");
 	assert.equal(win.__liyuanAuthorVarsRead("chat").marker, "first");
@@ -328,8 +332,26 @@ test("脚本变量 localStorage 按会话和角色卡隔离", () => {
 	assert.equal(keys.some((key) => key.startsWith("liyuan.authorVars.script.") && key !== "liyuan.authorVars.script"), true, "脚本变量写入会话隔离键");
 });
 
-test("聊天及消息快照在跨卡、同卡跨会话及返回时隔离，无需清空缓存", () => {
-	const { win, storage } = createIframeSandbox();
+	test("父页切换同 ID 的跨卡运行时存储后，已挂载 iframe 跟随新身份", () => {
+		const { win, parentWin, listeners } = createIframeSandbox();
+		const firstStore = parentWin.__liyuanScopedVars;
+		win.__liyuanAuthorVarsWrite("chat", { marker: "first-card" }, "merge");
+
+		const secondStore = { sessions: {}, script: {}, character: {}, preset: {}, global: {}, extension: {} };
+		const nextContext = { ...(parentWin.__liyuanRuntimeContext as Record<string, unknown>), card: "other.png" };
+		parentWin.__liyuanScopedVars = secondStore;
+		parentWin.__liyuanRuntimeContext = nextContext;
+		for (const listener of listeners.message ?? []) listener({ data: { liyuanRuntimeContext: nextContext } });
+
+		assert.equal(win.__liyuanAuthorVarsRead("chat").marker, undefined);
+		win.__liyuanAuthorVarsWrite("chat", { marker: "second-card" }, "merge");
+		parentWin.__liyuanScopedVars = firstStore;
+		parentWin.__liyuanRuntimeContext = { ...nextContext, card: "xianxia.png" };
+		for (const listener of listeners.message ?? []) listener({ data: { liyuanRuntimeContext: parentWin.__liyuanRuntimeContext } });
+		assert.equal(win.__liyuanAuthorVarsRead("chat").marker, "first-card");
+	});
+	test("聊天及消息快照在跨卡、同卡跨会话及返回时隔离，无需清空缓存", () => {
+		const { win, storage } = createIframeSandbox();
 	const firstContext = win.parent.__liyuanRuntimeContext;
 	const switchTo = (sessionId: string, card: string) => {
 		win.__liyuanRuntimeContext = { ...firstContext, sessionId, card };
