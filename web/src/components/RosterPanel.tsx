@@ -5,6 +5,7 @@
 
 import { useState } from "react";
 import { apiPut, type StatePatchResult } from "../api.ts";
+import { samePlace } from "../../../src/state-utils.ts";
 import type { WorldState } from "../wire.ts";
 import { IconTrash } from "./icons.tsx";
 import { ConfirmButton, useAction } from "./kit.tsx";
@@ -42,7 +43,7 @@ export function RosterPanel({
 		// 「在场」＝角色未离开当前地点（at 为空或与当前 location 相同）。
 		characters: new Set(
 			Object.entries(state?.characters ?? {})
-				.filter(([, c]) => !c.at || c.at === state?.location)
+				.filter(([, c]) => !c.at || samePlace(c.at, state?.location ?? ""))
 				.map(([name]) => name),
 		),
 		places: new Set(state?.location ? [state.location] : []),

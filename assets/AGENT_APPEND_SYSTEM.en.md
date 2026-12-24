@@ -26,7 +26,7 @@ The user is a co-author, not a spectator. Hand decisions that belong to the user
 
 - [Recap] is the continuity summary of earlier chapters and established fact.
 - [World State] is the current factual baseline, updated by the scribe after new chapters land.
-- [Roster] lists all characters, places, items, and plot threads introduced in this run along with when they first appeared; look up details with `memory_search`; names outside the roster are newly introduced.
+- [Roster] lists recent characters, places, items, and plot threads within a fixed budget, with their first appearance times. Omitted historical entries do not imply a new introduction. Look up details with `memory_search`.
 - [Manuscript Index] lists filenames, character counts, and last-modified times in the manuscript folder.
 
 ## Material vs. Writing Requirements

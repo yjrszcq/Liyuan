@@ -1,7 +1,76 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { applyPatch, defaultState } from "../src/state.ts";
+import { activeRosterSets, applyPatch, defaultState, formatRosterIndex, formatState } from "../src/state.ts";
+import { samePlace } from "../src/state-utils.ts";
+import { setUiLocale } from "../src/i18n/index.ts";
+
+for (const locale of ["zh", "en"] as const) {
+	test(`名录索引预算包含标题与省略提示（${locale}）`, () => {
+		setUiLocale(locale);
+		try {
+			const state = defaultState();
+			const rows = Object.fromEntries(Array.from({ length: 80 }, (_, i) => [`人物${i}${"名".repeat(25)}`, "早".repeat(30)]));
+			state.roster = { characters: rows, places: rows, items: rows, events: rows };
+			const text = formatRosterIndex(state);
+			const sections = text.split(locale === "en" ? "; " : "；");
+			assert.equal(sections.length, 4);
+			for (const section of sections) {
+				assert.ok(section.length <= 750, `${section.length} exceeds budget`);
+				assert.ok(section.includes(locale === "en" ? "omitted" : "未列"));
+				assert.ok(section.includes("人物79"), "优先保留最新登记");
+			}
+			state.roster.characters = { ["长".repeat(2000)]: "" };
+			assert.ok(formatRosterIndex(state).split(locale === "en" ? "; " : "；")[0]!.length <= 750);
+		} finally {
+			setUiLocale("zh");
+		}
+	});
+}
+
+test("离场历史删除后不会被无关更新恢复，明确更新可重新登记", () => {
+	let state = applyPatch(defaultState(), {
+		time: "第一日", location: "大厅", characters: { 访客: { at: "远城" } },
+	}).state;
+	state = applyPatch(state, { roster: { characters: { 访客: null }, places: { 远城: null } } }).state;
+	state = applyPatch(state, { time: "第二日", flags: { 天气: "晴" } }).state;
+	assert.ok(!Object.hasOwn(state.roster!.characters, "访客"));
+	assert.ok(!Object.hasOwn(state.roster!.places!, "远城"));
+	state = applyPatch(state, { characters: { 访客: { status: "来信" } } }).state;
+	assert.equal(state.roster!.characters.访客, "第二日");
+	assert.ok(!Object.hasOwn(state.roster!.places!, "远城"), "仅更新状态不重新登记旧地点");
+	state = applyPatch(state, { characters: { 访客: { at: "远城" } }, roster: { characters: { 访客: null }, places: { 远城: null } } }).state;
+	assert.ok(!Object.hasOwn(state.roster!.characters, "访客"), "同补丁显式删除优先于历史登记");
+	assert.ok(!Object.hasOwn(state.roster!.places!, "远城"));
+});
+
+test("旧账本在补丁前迁移全部实体，仅缺地点表不复活其他表的历史删除", () => {
+	const old = { ...defaultState(), time: "第一日", location: "大厅", characters: {
+		访客: { affinity: 0, status: "离场", notes: "", at: "远城" },
+	}, inventory: ["旧物"], plot_threads: ["旧约"] };
+	const migrated = applyPatch(old, { time: "第二日", characters: { 访客: null }, inventory: [], plot_threads: [] }).state;
+	assert.equal(migrated.roster!.characters.访客, "第一日");
+	assert.equal(migrated.roster!.places!.远城, "第一日");
+	assert.equal(migrated.roster!.items.旧物, "第一日");
+	assert.equal(migrated.roster!.events.旧约, "第一日");
+	const partial = { ...old, roster: { characters: {}, items: {}, events: {} } };
+	const placesOnly = applyPatch(partial, { flags: { 天气: "晴" } }).state;
+	assert.ok(!Object.hasOwn(placesOnly.roster!.characters, "访客"));
+	assert.equal(placesOnly.roster!.places!.远城, "第一日");
+});
+
+test("地点归一共享在场判断并保留显式离场", () => {
+	assert.ok(samePlace(" ＧＲＥＡＴ　 Hall ", "great hall"));
+	let state = { ...defaultState(), location: "great hall", characters: {
+		同行: { affinity: 0, status: "", notes: "", at: " ＧＲＥＡＴ　 Hall " },
+		远客: { affinity: 0, status: "", notes: "", at: "Remote" },
+	} };
+	assert.ok(activeRosterSets(state).characters.has("同行"));
+	assert.ok(formatState(state).includes("在场"));
+	state = applyPatch(state, { location: "Garden", characters: { 远客: { at: "Remote" } } }).state as typeof state;
+	assert.equal(state.characters.同行.at, "");
+	assert.equal(state.characters.远客.at, "Remote");
+});
 
 test("名录不删：活跃状态里移除后名录仍在案", () => {
 	const r1 = applyPatch(defaultState(), {

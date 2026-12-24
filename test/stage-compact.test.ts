@@ -51,6 +51,7 @@ test("activeSummary：取最后一条 rp-summary，cut 到锚点之后", () => {
 	assert.equal(active.summary, "【前情】头三拍。");
 	// 锚点 a-2 在 index 3 → cut=4（u-1..a-2 共 4 条被覆盖）
 	assert.equal(active.cut, 4);
+	assert.equal(active.recordedAt, 6);
 });
 
 test("rebuildHistory：被摘要覆盖的早期条目整段不进历史，改由 summary 回读", () => {
@@ -110,13 +111,41 @@ test("无摘要的分支：summary 为 undefined，历史照旧全在", () => {
 
 // ---------------- 判定：切点与门槛 ----------------
 
+test("planCompaction：只按摘要写入后的完成拍重新计周期", () => {
+	const branch = [...beats(12), summaryE("旧摘要：1-6 拍。", "a-6")];
+	branch.push(...beats(2).map((entry, i) => ({ ...entry, id: `${entry.id}-new${i}` })));
+	assert.equal(planCompaction(branch, { everyNTurns: 3, userName: "沈舟", charName: "云澜" }), null);
+
+	branch.push(...beats(1).map((entry, i) => ({ ...entry, id: `${entry.id}-last${i}` })));
+	const plan = planCompaction(branch, { everyNTurns: 3, userName: "沈舟", charName: "云澜" });
+	assert.ok(plan);
+	assert.equal(plan.turns, 3);
+	assert.ok(plan.conversationText.includes("第 7 拍"), "本次覆盖区包含上次保留的正文");
+});
+
+test("planCompaction：固定周期忽略未完成拍，短正文仍可压缩", () => {
+	const branch = [...beats(KEEP_RECENT_BEATS), userE("未封笔"), {
+		...asstE("正文尚未定稿", "draft"),
+		message: { role: "assistant", content: "正文尚未定稿", stopReason: "aborted" },
+	}];
+	const plan = planCompaction(branch, { everyNTurns: 1, userName: "沈舟", charName: "云澜" });
+	assert.equal(plan, null, "未完成拍不能触发固定周期");
+
+	const short = planCompaction(beats(KEEP_RECENT_BEATS + 1, 1), {
+		everyNTurns: 1,
+		userName: "沈舟",
+		charName: "云澜",
+	});
+	assert.ok(short, "短剧情达到周期后允许自动压缩");
+});
+
 test("planCompaction：未攒够拍数不压缩", () => {
-	const plan = planCompaction(beats(KEEP_RECENT_BEATS + 1), {
+	const plan = planCompaction(beats(KEEP_RECENT_BEATS), {
 		everyNTurns: 3,
 		userName: "沈舟",
 		charName: "云澜",
 	});
-	assert.equal(plan, null, "保留 6 拍 + 周期 3 = 至少 9 拍才压");
+	assert.equal(plan, null, "没有可裁的早期完成拍时保留最近六拍");
 });
 
 test("planCompaction：攒够则切在「最近 KEEP_RECENT 拍」之前", () => {
@@ -191,6 +220,14 @@ test("serializeForSummary：补丁已套用（摘要读到的与模型读到的�
 });
 
 // ---------------- 执行：落树 / 归档 / 叶守卫 ----------------
+
+test("runCompaction：归档期间切分支时丢弃摘要", async () => {
+	let leaf = "leaf-1";
+	const deps = makeDeps({ getLeafId: () => leaf, archive: async () => { leaf = "leaf-2"; } });
+	const result = await runCompaction(deps, input(beats(10)));
+	assert.equal(result.kind, "stale");
+	assert.equal(deps.appended.length, 0);
+});
 
 const makeDeps = (
 	over: Partial<CompactRunDeps> & { resp?: string | { error: string } } = {},

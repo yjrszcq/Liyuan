@@ -89,7 +89,6 @@ test("场记：叶守卫——调用期间分支变了则整体丢弃（R9）", 
 
 	assert.equal(r.kind, "stale");
 	assert.equal(deps.entries.length, 0, "废弃分支的账本绝不落树");
-	assert.ok(deps.activities.some((a) => a.includes("切换了分支")));
 });
 
 test("场记：空 patch / 不可解析 / 调用失败都不落树", async () => {

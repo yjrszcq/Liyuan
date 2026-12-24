@@ -132,7 +132,7 @@ Output ONLY a JSON object, e.g. {"patch":{...}${mvu ? `,"mvu_patch":{...}` : ""}
 输出唯一字段：
 "patch"：从本轮对话中提取需要记账的持久变化。字段语义：
 - "time" / "location"：字符串，整体替换。剧内时间推移（入夜、次日清晨、数日后）必须更新 time。
-- "characters"：{ "名字": { "affinity"?, "status"?, "notes"?, "at"? } }，按字段合并。affinity 为 -100..100 的对${userName}态度值，基于账本当前值小步调整（通常 ±1~10）。"at" 仅在角色不在当前 location 时填写去向；在当前场景则留空 ""。${nameGuide}；只有全新出场的人物才建新条目，键用正文中的人名——不要把作品/剧本标题（如「${charName}」这类非人名）当作角色。
+- "characters"：{ "名字": { "affinity"?, "status"?, "notes"?, "at"? } }，按字段合并。affinity 为 -100..100 的对${userName}态度值，基于账本当前值小步调整（通常 ±1~10）。at 是该角色此刻所在地，写法与本轮确定的 location 一致；明确离开当前场景的人写实际去处。对本轮正文明确描写已知角色物理身处当前场景、在现场行动或当面对话的，若 at 缺失或不同于本轮 location，必须把 at 写为当前 location；仅被提及、回忆、远程传讯或明确在别处的人不因此判为在场。at 已一致时无需重复输出；不要仅凭账本中的旧 at 推断其离场。${nameGuide}；只有全新出场的人物才建新条目，键用正文中的人名——不要把作品/剧本标题（如「${charName}」这类非人名）当作角色。
 - "inventory"：字符串数组，整体替换——只在物品归属变化时给出变化后的完整清单，条目注明归属（如「黄铜怀表（${userName}持有）」）。
 - "flags"：键值对，按键合并（值为字符串）。
 - "plot_threads"：字符串数组，整体替换——新增或了结剧情线时给出完整清单。
@@ -358,7 +358,7 @@ export function buildRpSummaryPrompt(input: RpSummaryPromptInput): RpSummaryProm
 	const systemPrompt = en
 		? `You are the scribe for a long-form roleplay session. Your task is to write a continuity recap for earlier beats about to be trimmed from context — this recap will be the only earlier history the main model sees, and the story will continue from "this recap + kept recent beats".
 
-Write in the same language as the source dialogue, following this structure:
+Use the language of the newly covered dialogue in <conversation>. Translate the previous recap when needed so the merged recap uses that language. Follow this structure:
 
 ## Recap
 Summarize key events in chronological order (who did what and the outcome), preserving in-story time markers (e.g. "Day 1 dusk", "Day 3 morning").
@@ -373,12 +373,12 @@ List every unfulfilled promise, one-off clue, and unresolved question. Err on th
 Item ownership (who holds what), injuries and physical condition, important stats/numbers, and timeline (which in-story day it is now).
 
 ## Current Scene
-Right now in-story: which day, time of day, location, who is present, and what action is underway. Base this strictly on the **latest** scene in the dialogue — this is the continuation point, and writing an earlier scene causes plot regression.
+At the end of the covered dialogue: which day, time of day, location, who is present, and what action is underway. Use the latest scene inside <conversation>. Do not advance to the later ledger snapshot or the kept recent beats.
 
 Rules: record only what actually occurred in the dialogue; do not invent, comment, or continue the story; preserve in-story spelling of character and place names.`
 		: `你是一场长篇角色扮演的场记。你的任务是为即将从上下文中裁掉的早期剧情写一份接力摘要——它将成为主演模型唯一能看到的「前情」，后续剧情将基于「本摘要 + 保留的最近对话」继续演出。
 
-用与对话原文相同的语言输出，按以下结构：
+依据 <conversation> 中本次新覆盖的对话原文确定输出语言，必要时翻译旧摘要，使合并后的摘要语言一致。按以下结构：
 
 ## 前情提要
 按时间顺序概述关键事件（谁做了什么、结果如何）。保留剧内时间刻度（如「第一天黄昏」「第三天清晨」）。
@@ -393,7 +393,7 @@ Rules: record only what actually occurred in the dialogue; do not invent, commen
 物品归属（谁持有什么）、伤势与身体状态、重要数值、时间线（现在是剧内第几天）。
 
 ## 当前场景
-剧内此刻：第几天、什么时段、什么地点、谁在场、正在进行什么动作。必须以对话记录中**最新**的场景为准——这是续演点，写成更早的场景会导致剧情倒退。
+覆盖正文结束时：第几天、什么时段、什么地点、谁在场、正在进行什么动作。以 <conversation> 内最新场景为准，不得越过覆盖边界，提前采用较新的账本快照或保留区剧情。
 
 规则：只记录对话中实际发生的事；不虚构、不评论、不续写剧情；人名地名保持剧中写法。`;
 

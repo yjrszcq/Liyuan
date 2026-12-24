@@ -8,6 +8,7 @@ import { dirname } from "node:path";
 import { getUiLocale } from "./i18n/index.ts";
 import { readJsonFile } from "./jsonio.ts";
 import { applyMvuPatch } from "./mvu.ts";
+import { samePlace } from "./state-utils.ts";
 import type { CharacterState, StateRoster, WorldState } from "./types.ts";
 
 const TOP_KEYS = [
@@ -136,6 +137,20 @@ export function applyPatch(state: WorldState, patch: Record<string, unknown>): P
 	const next: WorldState = structuredClone(state);
 	const prevLocation = state.location;
 	const explicitAtChars = new Set<string>();
+	const rosterUpdates = {
+		characters: new Set<string>(),
+		items: new Set<string>(),
+		events: new Set<string>(),
+		places: new Set<string>(),
+	};
+	const rosterRemovals = {
+		characters: new Set<string>(),
+		items: new Set<string>(),
+		events: new Set<string>(),
+		places: new Set<string>(),
+	};
+	// 在修改旧账本前迁移，保留被本次补丁移除的实体及其原首次时间。
+	if (!state.roster || !state.roster.places) registerRoster(next, rosterUpdates);
 	const applied: string[] = [];
 	const warnings: string[] = [];
 
@@ -162,7 +177,7 @@ export function applyPatch(state: WorldState, patch: Record<string, unknown>): P
 							warnings.push(en ? `characters.${name} must be an object or null; ignored` : `characters.${name} 需要对象或 null，已忽略`);
 							continue;
 						}
-						const cur: CharacterState = next.characters[name] ?? { affinity: 0, status: "", notes: "" };
+						const cur: CharacterState = Object.hasOwn(next.characters, name) ? next.characters[name]! : { affinity: 0, status: "", notes: "" };
 						const p = cs as Partial<Record<keyof CharacterState, unknown>>;
 						if (typeof p.affinity === "number") cur.affinity = clamp(Math.round(p.affinity), -100, 100);
 						if (typeof p.status === "string") cur.status = p.status;
@@ -172,6 +187,8 @@ export function applyPatch(state: WorldState, patch: Record<string, unknown>): P
 							explicitAtChars.add(name);
 						}
 						next.characters[name] = cur;
+						rosterUpdates.characters.add(name);
+						if (typeof p.at === "string" && p.at.trim()) rosterUpdates.places.add(p.at.trim());
 						applied.push(en ? `characters.${name} updated` : `characters.${name} 已更新`);
 					}
 				} else warnings.push(en ? "characters must be an object; ignored" : "characters 需要对象，已忽略");
@@ -211,6 +228,7 @@ export function applyPatch(state: WorldState, patch: Record<string, unknown>): P
 						);
 					}
 					next[key] = kept;
+					for (const item of kept) rosterUpdates[key === "inventory" ? "items" : "events"].add(item);
 					applied.push(`${key} → [${kept.join(en ? ", " : "、")}]`);
 				} else {
 					warnings.push(
@@ -291,6 +309,7 @@ export function applyPatch(state: WorldState, patch: Record<string, unknown>): P
 						for (const [name, v] of Object.entries(patchTable as Record<string, unknown>)) {
 							if (v === null) {
 								delete dest[name];
+								rosterRemovals[table].add(name);
 								applied.push(en ? `roster.${table}.${name} removed` : `roster.${table}.${name} 已移除`);
 							} else if (typeof v === "string") {
 								dest[name] = v.slice(0, 60);
@@ -379,16 +398,19 @@ export function applyPatch(state: WorldState, patch: Record<string, unknown>): P
 	// 在场位置归一：
 	// 1) 若本轮场景 location 变化，原本在场（at === "" 或 at === prevLocation）且本轮未显式指定离场的角色，
 	//    自动归空 at（跟随当前场景），防止旧存档或地名措辞微调导致同行角色全员掉成「已离场」。
-	// 2) 若角色显式写了与当前 location 逐字一致的 at，统一归空 "" 表示在场，减少 places 表变体噪声。
-	const locationChanged = typeof patch.location === "string" && next.location !== prevLocation;
+	// 2) 若角色 at 与当前 location 归一后相同，统一归空 "" 表示在场。
+	const locationChanged = typeof patch.location === "string" && !samePlace(next.location, prevLocation);
 	for (const [name, c] of Object.entries(next.characters)) {
-		if (c.at && next.location && c.at === next.location) {
+		if (c.at && next.location && samePlace(c.at, next.location)) {
 			c.at = "";
-		} else if (locationChanged && !explicitAtChars.has(name) && prevLocation && c.at === prevLocation) {
+		} else if (locationChanged && !explicitAtChars.has(name) && c.at && prevLocation && samePlace(c.at, prevLocation)) {
 			c.at = "";
 		}
 	}
-	registerRoster(next);
+	for (const table of ["characters", "places", "items", "events"] as const) {
+		for (const name of rosterRemovals[table]) rosterUpdates[table].delete(name);
+	}
+	registerRoster(next, rosterUpdates);
 	return { state: next, applied, warnings };
 }
 
@@ -402,7 +424,7 @@ export function formatState(state: WorldState): string {
 		const parts = [en ? `affinity ${c.affinity}` : `好感 ${c.affinity}`];
 		if (c.status) parts.push(en ? `status: ${c.status}` : `状态：${c.status}`);
 		// 位置：空串或与 location 相同＝在场，其余＝人在别处。
-		if (c.at && c.at !== state.location) parts.push(en ? `at: ${c.at}` : `在：${c.at}`);
+		if (c.at && !samePlace(c.at, state.location)) parts.push(en ? `at: ${c.at}` : `在：${c.at}`);
 		else if (state.location || c.at === "") parts.push(en ? "present" : "在场");
 		if (c.notes) parts.push(en ? `notes: ${c.notes}` : `备注：${c.notes}`);
 		lines.push(en ? `${name}: ${parts.join("; ")}` : `${name}：${parts.join("；")}`);
@@ -431,7 +453,7 @@ export function activeRosterSets(state: WorldState): Record<RosterTableKey, Set<
 	return {
 		characters: new Set(
 			Object.entries(state.characters ?? {})
-				.filter(([, c]) => !c.at || c.at === state.location)
+				.filter(([, c]) => !c.at || samePlace(c.at, state.location ?? ""))
 				.map(([name]) => name),
 		),
 		places: new Set(state.location ? [state.location] : []),
@@ -469,23 +491,37 @@ function capRoster(reg: Record<string, string>, cap: number): Record<string, str
  * 借鉴 st-memory-enhancement（木悠记忆表格）的表切分：它把「时空表格」（保持一行的
  * 当前状态）与「重要事件历史表格」（带`日期`列的追加历史）分成两张表，日期只是普通一列。
  */
-function registerRoster(next: WorldState): void {
+function registerRoster(next: WorldState, updates: {
+	characters: Set<string>;
+	items: Set<string>;
+	events: Set<string>;
+	places: Set<string>;
+}): void {
+	const migratingAll = !next.roster;
+	const migratingPlaces = migratingAll || !next.roster?.places;
 	const r: StateRoster = next.roster ?? { characters: {}, items: {}, events: {} };
 	const places = r.places ?? {};
 	const at = (next.time || "").slice(0, ROSTER_BLURB_MAX);
-	for (const name of Object.keys(next.characters)) {
+	const activeCharacters = Object.entries(next.characters).filter(([, character]) => !character.at || samePlace(character.at, next.location));
+	const characters = migratingAll
+		? Object.keys(next.characters)
+		: [...activeCharacters.map(([name]) => name), ...updates.characters];
+	for (const name of characters) {
 		if (!(name in r.characters)) r.characters[name] = at;
 	}
-	for (const it of next.inventory) {
-		if (it && !(it in r.items)) r.items[it] = at;
+	const items = migratingAll ? next.inventory : [...next.inventory, ...updates.items];
+	for (const item of items) {
+		if (item && !(item in r.items)) r.items[item] = at;
 	}
-	for (const t of next.plot_threads) {
-		if (t && !(t in r.events)) r.events[t] = at;
+	const events = migratingAll ? next.plot_threads : [...next.plot_threads, ...updates.events];
+	for (const event of events) {
+		if (event && !(event in r.events)) r.events[event] = at;
 	}
-	// 地点：当前场景 + 各角色所在地都算「到过」。此前名录三张表独缺地点，
-	// 「回到曾去过的地方」这类判定无从成立（而地点是剧情里最常复访的东西）。
-	for (const p of [next.location, ...Object.values(next.characters).map((c) => c.at ?? "")]) {
-		if (p && !(p in places)) places[p] = at;
+	const knownPlaces = migratingPlaces
+		? Object.values(next.characters).map((character) => character.at ?? "")
+		: activeCharacters.map(([, character]) => character.at ?? "");
+	for (const place of [next.location, ...knownPlaces, ...updates.places]) {
+		if (place && !(place in places)) places[place] = at;
 	}
 	next.roster = {
 		characters: capRoster(r.characters, ROSTER_CAPS.characters),
@@ -495,32 +531,39 @@ function registerRoster(next: WorldState): void {
 	};
 }
 
-/**
- * 名录索引单节的预算（超出则该节退成纯名字表——名字不截断）。
- *
- * 1200 ≈ 30 条剧情线带时间。实测真实会话：剧情线名字均长 21.6 字（常是整句，如
- * 「灵族大祭司求见，欲借大昭为靠山…」），加上登场时间后一节就要 ~317 字——旧预算 240
- * **一加时间就触顶、整节退回纯名字**，等于白改。三节实测合计约 620 字/拍
- * （人物 84 + 物品 220 + 剧情线 317），相对蓝灯常驻每拍无条件的 25632 字约 2.4%。
- * 触顶时的降级仍是「牺牲时间不牺牲名字」——名字全量是「名录之外才是新登场」的前提。
- */
-const ROSTER_SECTION_MAX_CHARS = 1200;
+/** 单类近期名录送模预算，包含标题、分隔符与省略提示。 */
+const ROSTER_SECTION_MAX_CHARS = 750;
 
 function rosterSection(label: string, entries: Array<[string, string]>, en: boolean): string | undefined {
 	if (entries.length === 0) return undefined;
-	const withBlurb = entries.map(([name, blurb]) => (blurb ? (en ? `${name} (${blurb})` : `${name}（${blurb}）`) : name));
-	// 名字必须全量出：「名录之外的名字才是新登场」这条推断只有在名录完整时才成立，
-	// 按条目截断会让被截掉的角色变成「新人」。装不下就整节退成纯名字，牺牲简述不牺牲完整性。
-	// 规模有界：ROSTER_CAPS 已把条目数封在 100/100/60。
-	const total = withBlurb.reduce((n, t) => n + t.length + 1, 0);
-	const titles = total <= ROSTER_SECTION_MAX_CHARS ? withBlurb : entries.map(([name]) => name);
-	return en ? `${label}: ${titles.join(", ")}` : `${label}：${titles.join("、")}`;
+	const prefix = en ? `${label}: ` : `${label}：`;
+	const separator = en ? ", " : "、";
+	const recent: string[] = [];
+	let omitted = 0;
+	let length = prefix.length;
+	const omission = () => (en ? `${omitted} older entries omitted` : `另有 ${omitted} 条历史记录未列`);
+	for (let i = entries.length - 1; i >= 0; i--) {
+		const [name, blurb] = entries[i]!;
+		const value = blurb ? (en ? `${name} (${blurb})` : `${name}（${blurb}）`) : name;
+		const added = value.length + (recent.length ? separator.length : 0);
+		if (length + added + (omitted ? separator.length + omission().length : 0) > ROSTER_SECTION_MAX_CHARS) {
+			omitted++;
+			continue;
+		}
+		recent.push(value);
+		length += added;
+	}
+	while (recent.length && omitted && length + separator.length + omission().length > ROSTER_SECTION_MAX_CHARS) {
+		length -= recent.pop()!.length + (recent.length ? separator.length : 0);
+		omitted++;
+	}
+	const note = omitted ? `${recent.length ? separator : ""}${omission()}` : "";
+	return `${prefix}${recent.reverse().join(separator)}${note}`;
 }
 
 /**
- * 名录索引渲染：**全量**列出本局登记过的人物/物品/剧情线（在场的也列）。
- * 与【世界状态】的分工是详略而非有无——状态给当前详情，名录给「出现过什么」的完整名字表，
- * 模型据此判断一个名字是旧识还是新登场，细节靠 memory_search 召回。
+ * 名录索引按预算列出近期登记条目。未列出的旧记录不代表首次登场，
+ * 当前详情由【世界状态】给出，历史细节可用 memory_search 召回。
  *
  * **全空也出块**（「（尚无登记）」），与 formatState 的「（尚无记录）」同一口径：开场那拍
  * 名录必然是空的，而那恰恰是最需要让模型看见「这里有可查的东西、现在是空的」的一拍——

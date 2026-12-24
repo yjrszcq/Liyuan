@@ -6,6 +6,18 @@ import { withAliases } from "../src/lorebook.ts";
 import { defaultState } from "../src/state.ts";
 import type { LorebookEntry } from "../src/types.ts";
 
+test("场记提示词：只按本轮正文中的物理在场证据修正角色地点", () => {
+	const { systemPrompt } = buildScribeTurnPrompt({
+		state: { ...defaultState(), location: "君临" },
+		userText: "听说Daenerys曾经来过这里。",
+		assistantText: "Daenerys 走进大厅并回应了我的话。",
+		charName: "Daenerys",
+		userName: "我",
+	});
+	assert.ok(systemPrompt.includes("本轮正文明确描写已知角色物理身处当前场景"));
+	assert.ok(systemPrompt.includes("仅被提及、回忆、远程传讯或明确在别处的人不因此判为在场"));
+});
+
 test("场记提示词：只记账，不含连续性审查", () => {
 	const { systemPrompt, userText } = buildScribeTurnPrompt({
 		state: defaultState(),

@@ -21,6 +21,7 @@
 import {
 	rebuildHistory,
 	activeSummary,
+	completedStoryBeats,
 	SUMMARY_ENTRY_TYPE,
 	type BranchEntryLike,
 	type RpSummaryData,
@@ -41,7 +42,7 @@ export type { RpSummaryData };
 /** 压缩后原样保留的最近拍数（续演点必须逐字，摘要只接更早的剧情） */
 export const KEEP_RECENT_BEATS = 6;
 
-/** 可裁正文的字数地板：低于此值不值得烧一次旁路调用（自动压缩用） */
+/** 文件模式自动压缩的正文地板；扮演模式按完成拍计数，不设默认长度地板。 */
 export const MIN_COMPACT_CHARS = 2000;
 
 /**
@@ -81,7 +82,7 @@ interface PlanCompactionOptions {
 	charName: string;
 	/** 保留最近拍数（缺省 KEEP_RECENT_BEATS） */
 	keepRecentBeats?: number;
-	/** 可裁正文字数地板（缺省 MIN_COMPACT_CHARS） */
+	/** 可裁正文字数地板（扮演缺省 0，文件模式缺省 MIN_COMPACT_CHARS） */
 	minChars?: number;
 	/** 稿子目录（agent 模式，docs/PLAN-AGENT-CODING.md §七）：单位从「拍」换成「文件」，正文从文件读 */
 	storyDir?: string;
@@ -125,7 +126,7 @@ export function historyTokens(branch: BranchEntryLike[]): number {
 /**
  * 压缩判定 + 切点计算（纯函数）。
  * 触发条件满足其一即可：
- * 1) 固定拍数：everyNTurns > 0 且分支上「活着的」叙事拍数 ≥ 保留拍数 + 周期；
+ * 1) 固定拍数：everyNTurns > 0 且上次摘要写入后新完成的剧情拍数达到周期；
  * 2) 被动吃紧：contextPressure 超过 contextWindow − reserveTokens（即使 everyNTurns = 0 也生效）。
  * 返回 null = 本拍不压缩。
  */
@@ -133,25 +134,22 @@ export function planCompaction(branch: BranchEntryLike[], opts: PlanCompactionOp
 	if (opts.storyDir !== undefined) return planFileCompaction(branch, opts, opts.storyDir);
 	branch = applyDraftRevisions(storyBranch(branch), { omitEditRequests: true });
 	const keep = opts.keepRecentBeats ?? KEEP_RECENT_BEATS;
-	const minChars = opts.minChars ?? MIN_COMPACT_CHARS;
+	const minChars = opts.minChars ?? 0;
 
 	// 已被上一份摘要覆盖的前缀不再参与
 	const active = activeSummary(branch);
 	const live = active ? branch.slice(active.cut) : branch;
 
-	// 拍的边界 = 用户消息（含导入会话的 rp-import）；最近 keep 拍原样保留
-	const beatStarts: number[] = [];
+	// 固定周期只统计已完成拍。导入消息本身是完整剧情条目，也计入周期。
+	const beatStarts = completedStoryBeats(live).map((beat) => beat.start);
 	for (let i = 0; i < live.length; i++) {
-		const e = live[i];
-		if (
-			(e.type === "message" && e.message?.role === "user") ||
-			(e.type === "custom_message" && e.customType === "rp-import")
-		) {
-			beatStarts.push(i);
-		}
+		const entry = live[i];
+		if (entry.type === "custom_message" && entry.customType === "rp-import") beatStarts.push(i);
 	}
-
-	const turnDue = Number.isFinite(opts.everyNTurns) && opts.everyNTurns > 0 && beatStarts.length >= keep + opts.everyNTurns;
+	beatStarts.sort((a, b) => a - b);
+	const liveOffset = active?.cut ?? 0;
+	const newBeatCount = beatStarts.filter((start) => start + liveOffset > (active?.recordedAt ?? -1)).length;
+	const turnDue = Number.isFinite(opts.everyNTurns) && opts.everyNTurns > 0 && newBeatCount >= opts.everyNTurns;
 	let pressureDue = false;
 	if (opts.contextPressure && opts.contextPressure.usedTokens > 0 && opts.contextPressure.contextWindow > 0) {
 		const cw = opts.contextPressure.contextWindow;
@@ -172,7 +170,9 @@ export function planCompaction(branch: BranchEntryLike[], opts: PlanCompactionOp
 	if (!coversThroughId) return null; // 无 id 的条目（异常树）不敢下刀
 
 	const conversationText = serializeForSummary(covered, opts.userName, opts.charName);
-	const effectiveMinChars = pressureDue ? Math.min(minChars, MANUAL_MIN_COMPACT_CHARS) : minChars;
+	const effectiveMinChars = pressureDue && !turnDue
+		? Math.min(minChars || MIN_COMPACT_CHARS, MANUAL_MIN_COMPACT_CHARS)
+		: minChars;
 	if (conversationText.length < effectiveMinChars) return null;
 
 	const prev = active?.summary || opts.previousSummaryFallback?.trim() || undefined;
@@ -335,6 +335,13 @@ export async function runCompaction(deps: CompactRunDeps, input: CompactRunInput
 		} catch {
 			// 归档失败不挡压缩（只丢细节召回能力，连续性仍由摘要保底）
 		}
+	}
+	// 归档可能异步等待；等待期间切分支也必须丢弃旧结果。
+	if (deps.getLeafId() !== leafBefore) {
+		const staleMsg = t("压缩已丢弃（归档期间切换了分支）");
+		deps.onActivity?.(staleMsg);
+		deps.onCompaction?.({ state: "end", ok: false, detail: staleMsg });
+		return { kind: "stale" };
 	}
 
 	deps.appendSummaryEntry({
