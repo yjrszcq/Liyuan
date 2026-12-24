@@ -21,6 +21,7 @@ import { errText, intArg, strArg, type ToolResult, type ToolSpec } from "./regis
 
 /** 命中条目的结构子集（不依赖 LorebookEntry 全形，便于离线单测） */
 interface LoreEntryLike {
+	entryId?: string;
 	uid?: number;
 	comment?: string;
 	keys?: string[];
@@ -110,7 +111,7 @@ function formatHits(hits: LoreHitLike[], deps: LoreDeps): string {
 					? ` (keys: ${h.entry.keys.join(", ")})`
 					: `（关键词：${h.entry.keys.join("、")}）`
 				: "";
-			const ref = deps.fingerprint ? `lore:${deps.fingerprint(h.entry.content ?? "")}` : undefined;
+			const ref = h.entry.entryId ? `lore:${h.entry.entryId}` : deps.fingerprint ? `lore:${deps.fingerprint(h.entry.content ?? "")}` : undefined;
 			const srcLine = h.entry.source ? (en ? `\nsource: ${h.entry.source}` : `\n来源：${h.entry.source}`) : "";
 			return `### ${title}${keys}${ref ? `\nref: ${ref}` : ""}${srcLine}\n${h.entry.content ?? ""}`;
 		})
@@ -204,7 +205,7 @@ export const lorebookSearch: ToolSpec<LoreDeps> = {
 		return {
 			text: formatHits(hits, deps),
 			activity: t("查设定「{q}」· {n} 条", { q: query, n: hits.length }),
-			details: { hits: hits.map((h) => ({ uid: h.entry.uid, score: h.score })) },
+			details: { hits: hits.map((h) => ({ entryId: h.entry.entryId, uid: h.entry.uid, score: h.score })) },
 		};
 	},
 };
@@ -221,14 +222,16 @@ export const lorebookRead: ToolSpec<LoreDeps> = {
 		if (!deps.listLore || !deps.fingerprint) return { text: en ? "Reading lorebook entries is not available in this environment." : "本环境未提供世界书读取。", isError: true };
 		const ref = strArg(args, "ref").replace(/^lore:/, "");
 		try {
-			const found = deps.listLore().filter((e) => deps.fingerprint!(e.content ?? "") === ref);
-			if (!found.length) return { text: en ? "Reference is stale or not in the current lorebooks." : "引用已失效或不在当前设定集中。", isError: true };
-			const text = found[0].content ?? "";
+			const entries = deps.listLore();
+			const exact = entries.filter((entry) => entry.entryId === ref);
+			const found = exact.length ? exact : entries.filter((entry) => deps.fingerprint!(entry.content ?? "") === ref);
+			if (found.length !== 1) return { text: en ? "Reference is stale or ambiguous in the current lorebooks." : "引用已失效或对应多个条目，请用列举结果中的条目 ID。", isError: true };
+			const text = found[0]!.content ?? "";
 			const start = args.start === undefined ? 0 : Number(args.start), end = args.end === undefined ? text.length : Number(args.end);
 			if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end < start || end > text.length) {
 				return { text: en ? "Invalid read range." : "读取范围无效。", isError: true };
 			}
-			return { text: JSON.stringify({ ref: `lore:${ref}`, start, end, total: text.length, content: text.slice(start, end), sources: found.map((e) => ({ title: e.comment, uid: e.uid, source: e.source, enabled: e.enabled !== false })) }), activity: t("读设定原文") };
+			return { text: JSON.stringify({ ref: `lore:${found[0]!.entryId ?? ref}`, start, end, total: text.length, content: text.slice(start, end), sources: found.map((e) => ({ title: e.comment, uid: e.uid, source: e.source, enabled: e.enabled !== false })) }), activity: t("读设定原文") };
 		} catch (e) { return { text: en ? `Failed to read lorebook: ${errText(e)}` : `读取世界书失败：${errText(e)}`, isError: true }; }
 	},
 };
@@ -299,7 +302,7 @@ export const lorebookList: ToolSpec<LoreDeps> = {
 			const keys = e.keys?.length
 				? (en ? `keys: ${e.keys.join(", ")}` : `关键词 ${e.keys.join("、")}`)
 				: (en ? "no keys" : "无关键词");
-			return `- ${e.comment || e.keys?.[0] || (en ? "Entry" : "条目")}｜${keys}${marks ? `｜${marks}` : ""}｜${en ? "fp" : "指纹"} ${fp(e.content ?? "")}`;
+			return `- ${e.comment || e.keys?.[0] || (en ? "Entry" : "条目")}｜${keys}${marks ? `｜${marks}` : ""}｜${en ? "ID" : "条目 ID"} ${e.entryId ?? fp(e.content ?? "")}`;
 		});
 		const head = en
 			? kw
@@ -323,8 +326,8 @@ export const lorebookToggle: ToolSpec<LoreDeps> = {
 	label: "启停世界书条目",
 	description: () =>
 		getUiLocale() === "en"
-			? "Enable or disable lorebook entries by fingerprint (from lorebook_list). Disabled entries are neither injected nor matched by search. **This is a persistent user-level toggle** (persists across sessions) — ask the user first if unsure."
-			: "启用/停用设定集条目（按指纹，指纹从 lorebook_list 取）。停用后该条不再注入上下文、检索也不命中。" +
+			? "Enable or disable lorebook entries by stable entry ID (from lorebook_list). Disabled entries are neither injected nor matched by search. **This is a persistent user-level toggle** (persists across sessions) — ask the user first if unsure."
+			: "启用/停用设定集条目（按稳定条目 ID，从 lorebook_list 取）。停用后该条不再注入上下文、检索也不命中。" +
 				"用于某条设定与当前剧情冲突、或用户要求弃用某条设定时。" +
 				"**这是用户级的持久开关**（跨会话保留），不是本拍的临时忽略——拿不准就先问用户。",
 	parameters: () => {
@@ -332,30 +335,30 @@ export const lorebookToggle: ToolSpec<LoreDeps> = {
 		return {
 			type: "object",
 			properties: {
-				fingerprints: {
+				entryIds: {
 					type: "array",
 					items: { type: "string" },
-					description: en ? "Entry fingerprint(s) from lorebook_list" : "要启停的条目指纹（从 lorebook_list 取），可多条",
+					description: en ? "Stable entry ID(s) from lorebook_list" : "要启停的稳定条目 ID（从 lorebook_list 取），可多条",
 				},
 				enabled: { type: "boolean", description: en ? "true = enable, false = disable" : "true = 启用，false = 停用" },
 			},
-			required: ["fingerprints", "enabled"],
+			required: ["entryIds", "enabled"],
 		};
 	},
 	async run(args, deps): Promise<ToolResult> {
 		const en = getUiLocale() === "en";
 		if (!deps.toggleLore) return { text: en ? "Toggling lorebook entries is not supported in this environment." : "本环境不支持启停世界书条目。" };
 
-		const fps = Array.isArray(args.fingerprints)
-			? args.fingerprints.filter((f): f is string => typeof f === "string" && f.trim().length > 0).map((f) => f.trim())
+		const entryIds = Array.isArray(args.entryIds)
+			? args.entryIds.filter((id): id is string => typeof id === "string" && id.trim().length > 0).map((id) => id.trim())
 			: [];
-		if (fps.length === 0) return { text: en ? "Missing fingerprints parameter (get fingerprints from lorebook_list)." : "缺少 fingerprints 参数（指纹从 lorebook_list 取）。" };
+		if (entryIds.length === 0) return { text: en ? "Missing entryIds parameter (get IDs from lorebook_list)." : "缺少 entryIds 参数（从 lorebook_list 取）。" };
 		if (typeof args.enabled !== "boolean") return { text: en ? "Missing enabled parameter (true = enable, false = disable)." : "缺少 enabled 参数（true = 启用，false = 停用）。" };
 
 		const enabled = args.enabled;
 		let count: number;
 		try {
-			count = deps.toggleLore(fps, enabled);
+			count = deps.toggleLore(entryIds, enabled);
 		} catch (err) {
 			return { text: en ? `Toggle failed: ${errText(err)}` : `启停失败：${errText(err)}` };
 		}
@@ -585,28 +588,28 @@ export const lorebookUpdate: ToolSpec<LoreDeps> = {
 	label: "修改世界书条目",
 	description: () =>
 		getUiLocale() === "en"
-			? "Update a lorebook entry by fingerprint (from lorebook_list): pass only fields to change (title/keys/content/constant); omitted fields stay unchanged."
-			: "按指纹修改一条世界书条目（指纹从 lorebook_list 取）：标题/关键词/正文/常驻，只传要改的字段，没传的原样保留。",
+			? "Update a lorebook entry by stable entry ID (from lorebook_list): pass only fields to change (title/keys/content/constant); omitted fields stay unchanged."
+			: "按稳定条目 ID 修改世界书条目（从 lorebook_list 取）：标题/关键词/正文/常驻，只传要改的字段，没传的字段原样保留。",
 	parameters: () => {
 		const en = getUiLocale() === "en";
 		return {
 			type: "object",
 			properties: {
-				fingerprint: { type: "string", description: en ? "Target entry fingerprint (from lorebook_list)" : "要改的条目指纹（从 lorebook_list 取）" },
+				entryId: { type: "string", description: en ? "Stable target entry ID (from lorebook_list)" : "要改的稳定条目 ID（从 lorebook_list 取）" },
 				title: { type: "string", description: en ? "New title" : "新标题" },
 				keys: { type: "array", items: { type: "string" }, description: en ? "New search keywords (replaces the full list)" : "新检索关键词（整组替换）" },
 				content: { type: "string", description: en ? "New entry body text (replaces the full text)" : "新设定正文（整段替换）" },
 				constant: { type: "boolean", description: en ? "Whether constantly injected" : "是否常驻注入" },
 			},
-			required: ["fingerprint"],
+			required: ["entryId"],
 		};
 	},
 	async run(args, deps): Promise<ToolResult> {
 		const en = getUiLocale() === "en";
 		if (!deps.updateLore) return { text: en ? "Updating lorebook entries is not supported in this environment." : "本环境不支持修改世界书条目。" };
 
-		const fingerprint = strArg(args, "fingerprint").replace(/^lore:/, "");
-		if (!fingerprint) return { text: en ? "Missing fingerprint parameter (from lorebook_list)." : "缺少 fingerprint 参数（指纹从 lorebook_list 取）。" };
+		const entryId = strArg(args, "entryId").replace(/^lore:/, "");
+		if (!entryId) return { text: en ? "Missing entryId parameter (from lorebook_list)." : "缺少 entryId 参数（从 lorebook_list 取）。" };
 
 		const patch: { title?: string; keys?: string[]; content?: string; constant?: boolean } = {};
 		const title = strArg(args, "title");
@@ -623,25 +626,25 @@ export const lorebookUpdate: ToolSpec<LoreDeps> = {
 
 		let r: { entry: LoreEntryLike; newFingerprint: string; path?: string } | null;
 		try {
-			r = deps.updateLore(fingerprint, patch);
+			r = deps.updateLore(entryId, patch);
 		} catch (err) {
 			return { text: en ? `Failed to update lorebook entry: ${errText(err)}` : `修改世界书条目失败：${errText(err)}` };
 		}
 		if (!r) {
 			return {
 				text: en
-					? "Fingerprint not found in any lorebook (the entry may have changed — fingerprints depend on content; re-run lorebook_list)."
-					: "哪本世界书里都没有这个指纹（条目可能已被改过——指纹随正文变，重新 lorebook_list 取一次）。",
+			? "Entry ID not found in any lorebook (the entry may have changed — re-run lorebook_list)."
+			: "哪本世界书里都没有这个条目 ID（条目可能已被改过，重新 lorebook_list 取一次）。",
 				activity: t("改设定 · 未命中"),
 			};
 		}
 
 		return {
 			text: en
-				? `Updated [${r.entry.comment}]${r.path ? ` (${r.path})` : ""}${patch.content ? `, content updated, new fingerprint ${r.newFingerprint}` : ""}.`
-				: `已修改【${r.entry.comment}】${r.path ? `（${r.path}）` : ""}${patch.content ? `，正文已更新，新指纹 ${r.newFingerprint}` : ""}。`,
+			? `Updated [${r.entry.comment}]${r.path ? ` (${r.path})` : ""}${patch.content ? ", content updated" : ""}.`
+			: `已修改【${r.entry.comment}】${r.path ? `（${r.path}）` : ""}${patch.content ? "，正文已更新" : ""}。`,
 			activity: t("改设定「{title}」", { title: r.entry.comment }),
-			details: { fingerprint: r.newFingerprint, path: r.path },
+			details: { entryId: r.entry.entryId, path: r.path },
 		};
 	},
 };
@@ -654,36 +657,36 @@ export const lorebookDelete: ToolSpec<LoreDeps> = {
 	label: "删除世界书条目",
 	description: () =>
 		getUiLocale() === "en"
-			? "Delete a lorebook entry by fingerprint (from lorebook_list). Use lorebook_toggle to disable instead if unsure about permanent deletion."
-			: "按指纹删除一条世界书条目（指纹从 lorebook_list 取）。拿不准是否要永久删除时用 lorebook_toggle 停用。",
+			? "Delete a lorebook entry by stable entry ID (from lorebook_list). Use lorebook_toggle to disable instead if unsure about permanent deletion."
+			: "按稳定条目 ID 删除世界书条目（从 lorebook_list 取）。拿不准是否要永久删除时用 lorebook_toggle 停用。",
 	parameters: () => ({
 		type: "object",
 		properties: {
-			fingerprint: {
+			entryId: {
 				type: "string",
-				description: getUiLocale() === "en" ? "Target entry fingerprint (from lorebook_list)" : "要删的条目指纹（从 lorebook_list 取）",
+				description: getUiLocale() === "en" ? "Stable target entry ID (from lorebook_list)" : "要删的稳定条目 ID（从 lorebook_list 取）",
 			},
 		},
-		required: ["fingerprint"],
+		required: ["entryId"],
 	}),
 	async run(args, deps): Promise<ToolResult> {
 		const en = getUiLocale() === "en";
 		if (!deps.deleteLore) return { text: en ? "Deleting lorebook entries is not supported in this environment." : "本环境不支持删除世界书条目。" };
 
-		const fingerprint = strArg(args, "fingerprint").replace(/^lore:/, "");
-		if (!fingerprint) return { text: en ? "Missing fingerprint parameter (from lorebook_list)." : "缺少 fingerprint 参数（指纹从 lorebook_list 取）。" };
+		const entryId = strArg(args, "entryId").replace(/^lore:/, "");
+		if (!entryId) return { text: en ? "Missing entryId parameter (from lorebook_list)." : "缺少 entryId 参数（从 lorebook_list 取）。" };
 
 		let r: { entry: LoreEntryLike; path?: string } | null;
 		try {
-			r = deps.deleteLore(fingerprint);
+			r = deps.deleteLore(entryId);
 		} catch (err) {
 			return { text: en ? `Failed to delete lorebook entry: ${errText(err)}` : `删除世界书条目失败：${errText(err)}` };
 		}
 		if (!r) {
 			return {
 				text: en
-					? "Fingerprint not found in any lorebook (the entry may have changed — re-run lorebook_list)."
-					: "哪本世界书里都没有这个指纹（条目可能已被改过——指纹随正文变，重新 lorebook_list 取一次）。",
+			? "Entry ID not found in any lorebook (the entry may have changed — re-run lorebook_list)."
+			: "哪本世界书里都没有这个条目 ID（条目可能已更改，重新 lorebook_list 取一次）。",
 				activity: t("删设定 · 未命中"),
 			};
 		}

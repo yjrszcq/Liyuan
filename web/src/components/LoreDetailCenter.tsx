@@ -52,13 +52,13 @@ export function LoreDetailCenter({
 		setDraftSec(initialEntry.secondaryKeys.join("、"));
 		setEditing(false);
 		setFullContent(null);
-	}, [initialEntry.fingerprint]);
+	}, [initialEntry.entryId]);
 
 	// 惰性加载全文
 	useEffect(() => {
 		let cancelled = false;
 		setLoadingContent(true);
-		apiGet<{ content: string }>(`/api/lorebook/entry?fp=${encodeURIComponent(entry.fingerprint)}`)
+		apiGet<{ content: string }>(`/api/lorebook/entry?id=${encodeURIComponent(entry.entryId)}`)
 			.then((r) => {
 				if (!cancelled) setFullContent(r.content);
 			})
@@ -71,7 +71,7 @@ export function LoreDetailCenter({
 		return () => {
 			cancelled = true;
 		};
-	}, [entry.fingerprint]);
+	}, [entry.entryId]);
 
 	// 监听 Esc 键关闭
 	useEffect(() => {
@@ -88,7 +88,7 @@ export function LoreDetailCenter({
 	// 启停条目
 	const handleToggle = (enabled: boolean) => {
 		run(async () => {
-			await apiPost("/api/lorebook/toggle", { fingerprint: entry.fingerprint, enabled });
+			await apiPost("/api/lorebook/toggle", { entryId: entry.entryId, enabled });
 			setEntry((prev) => ({ ...prev, enabled }));
 			bumpWatchPanels();
 		}, enabled ? t("已启用该条目") : t("已停用该条目"));
@@ -99,13 +99,14 @@ export function LoreDetailCenter({
 		if (!entry.enabled) return;
 		const nextConstant = !entry.constant;
 		run(async () => {
-			const res = await apiPut<{ fingerprint?: string }>("/api/lorebook/entry", {
-				fingerprint: entry.fingerprint,
+			const res = await apiPut<{ entryId?: string; fingerprint?: string }>("/api/lorebook/entry", {
+				entryId: entry.entryId,
 				path: scopePath,
 				constant: nextConstant,
 			});
 			setEntry((prev) => ({
 				...prev,
+				entryId: res.entryId ?? prev.entryId,
 				fingerprint: res.fingerprint ?? prev.fingerprint,
 				constant: nextConstant,
 			}));
@@ -132,7 +133,7 @@ export function LoreDetailCenter({
 		const keys = parseKeyLine(draftKeys);
 		const secondaryKeys = parseKeyLine(draftSec);
 		const patchBody: LoreEntryPatchBody = {
-			fingerprint: entry.fingerprint,
+			entryId: entry.entryId,
 			path: scopePath,
 			comment: draftComment.trim(),
 			order: Number.isFinite(orderNum) ? orderNum : entry.order,
@@ -144,10 +145,11 @@ export function LoreDetailCenter({
 		};
 
 		run(async () => {
-			const res = await apiPut<{ fingerprint?: string }>("/api/lorebook/entry", patchBody);
+			const res = await apiPut<{ entryId?: string; fingerprint?: string }>("/api/lorebook/entry", patchBody);
 			setFullContent(draftContent);
 			setEntry((prev) => ({
 				...prev,
+				entryId: res.entryId ?? prev.entryId,
 				fingerprint: res.fingerprint ?? prev.fingerprint,
 				comment: draftComment.trim(),
 				order: patchBody.order ?? prev.order,
@@ -166,7 +168,7 @@ export function LoreDetailCenter({
 	// 删除条目
 	const handleDelete = () => {
 		run(async () => {
-			await apiDelete(`/api/lorebook/entry?fp=${encodeURIComponent(entry.fingerprint)}&path=${encodeURIComponent(scopePath)}`);
+			await apiDelete(`/api/lorebook/entry?id=${encodeURIComponent(entry.entryId)}&path=${encodeURIComponent(scopePath)}`);
 			bumpWatchPanels();
 			onClose();
 		}, t("条目已删除"));

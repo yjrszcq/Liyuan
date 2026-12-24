@@ -3,7 +3,7 @@
  * constant 常驻、关键词被动激活（兜底）、主动检索（lorebook_search 工具后端）。
  */
 
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
@@ -12,11 +12,7 @@ import { resolveCardSpace } from "./cardspace.ts";
 import { CARD_OVERLAY_FILE, dir, nameSafe } from "./paths.ts";
 import type { LorebookEntry } from "./types.ts";
 
-/**
- * 条目内容指纹：用户级启停（config.disabledLore）的持久键。
- * 不用 uid——卡内嵌书与独立世界书合并后 uid 可能冲突，内容才是稳定身份
- * （与 mergeEntries 的去重语义一致）。
- */
+/** 条目正文指纹：用于旧停用记录兼容及重复写入检查，不再作为条目身份。 */
 export function loreFingerprint(content: string): string {
 	return createHash("md5").update(content.trim()).digest("hex").slice(0, 12);
 }
@@ -40,31 +36,29 @@ export function keysFromTitle(title: string): string[] {
 	return out.slice(0, 8);
 }
 
-/** 应用用户停用清单：命中指纹的条目 enabled 置 false（不修改原数组） */
+/** 应用身份级停用覆盖；旧内容指纹作为未迁移条目的兼容默认值。 */
 export function applyDisabledLore(entries: LorebookEntry[], disabled: string[] | undefined): LorebookEntry[] {
 	if (!disabled || disabled.length === 0) return entries;
-	const off = new Set(disabled);
-	return entries.map((e) => (off.has(loreFingerprint(e.content)) ? { ...e, enabled: false } : e));
+	const values = new Set(disabled);
+	return entries.map((entry) => {
+		const id = entry.entryId;
+		if (id) {
+			const override = values.has(`lore:on:${id}`) ? true : values.has(`lore:off:${id}`) ? false : undefined;
+			if (override !== undefined) return { ...entry, enabled: override };
+		}
+		return values.has(loreFingerprint(entry.content)) ? { ...entry, enabled: false } : entry;
+	});
 }
 
-/**
- * 增删停用清单（`lorebook_toggle` 与 REST `/api/lorebook/toggle` 共用同一套语义）。
- * 返回**去重后的新清单**；空清单由调用方决定是否从 config 里删键。
- *
- * ⚠ 这是 M-C2 协议禁用所用的同一条通道（TOOLING M-D2 明示不得另起一套）——
- * 指纹是内容 md5，故条目改内容＝换身份，旧指纹自然失效（迁移见 rest.ts:3176）。
- */
-export function toggleDisabledLore(
-	disabled: string[] | undefined,
-	fingerprints: string[],
-	enabled: boolean,
-): string[] {
-	const off = new Set(disabled ?? []);
-	for (const fp of fingerprints) {
-		if (enabled) off.delete(fp);
-		else off.add(fp);
+/** 更新指定条目的身份级启停覆盖，旧版内容指纹记录继续作为默认值。 */
+export function toggleDisabledLore(disabled: string[] | undefined, entryIds: string[], enabled: boolean): string[] {
+	const values = new Set(disabled ?? []);
+	for (const id of entryIds) {
+		values.delete(`lore:on:${id}`);
+		values.delete(`lore:off:${id}`);
+		values.add(`lore:${enabled ? "on" : "off"}:${id}`);
 	}
-	return [...off];
+	return [...values];
 }
 
 function asStringArray(v: unknown): string[] {
@@ -77,14 +71,20 @@ function asStringArray(v: unknown): string[] {
  * - ST world info: key / keysecondary / disable / order，entries 是 uid→entry 的对象
  * - 卡内嵌 book (V2/V3): keys / secondary_keys / enabled / insertion_order，entries 是数组
  */
-export function normalizeEntries(entries: unknown): LorebookEntry[] {
-	let list: Record<string, unknown>[] = [];
+export function normalizeEntries(entries: unknown, sourcePath?: string): LorebookEntry[] {
+	let list: Array<{ entry: Record<string, unknown>; key: string }> = [];
 	if (Array.isArray(entries)) {
-		list = entries.filter((e): e is Record<string, unknown> => !!e && typeof e === "object");
+		list = entries.flatMap((entry, index) => {
+			if (!entry || typeof entry !== "object") return [];
+			const rawKey = (entry as Record<string, unknown>).liyuan_id;
+			return [{ entry: entry as Record<string, unknown>, key: typeof rawKey === "string" && rawKey.startsWith("index:") ? rawKey : `index:${index}` }];
+		});
 	} else if (entries && typeof entries === "object") {
-		list = Object.values(entries).filter((e): e is Record<string, unknown> => !!e && typeof e === "object");
+		list = Object.entries(entries).flatMap(([key, entry]) =>
+			entry && typeof entry === "object" ? [{ entry: entry as Record<string, unknown>, key: `key:${key}` }] : [],
+		);
 	}
-	return list.map((e, i) => {
+	return list.map(({ entry: e, key }, i) => {
 		const keys = asStringArray(e.keys).length ? asStringArray(e.keys) : asStringArray(e.key);
 		const secondary = asStringArray(e.secondary_keys).length
 			? asStringArray(e.secondary_keys)
@@ -130,6 +130,7 @@ export function normalizeEntries(entries: unknown): LorebookEntry[] {
 						? ext.outletName
 						: "";
 		return {
+			...(sourcePath ? { entryId: JSON.stringify([sourcePath.replace(/\\/g, "/"), typeof e.liyuan_id === "string" && e.liyuan_id ? e.liyuan_id.startsWith("index:") ? e.liyuan_id : `id:${e.liyuan_id}` : key]) } : {}),
 			uid,
 			keys,
 			secondaryKeys: secondary,
@@ -150,7 +151,7 @@ export function normalizeEntries(entries: unknown): LorebookEntry[] {
 /** 从 ST 世界书 JSON 文件加载（{ entries: { uid: {...} } }） */
 export function loadLorebookFile(path: string): LorebookEntry[] {
 	const json = readJsonFile(path) as Record<string, unknown>;
-	return normalizeEntries(json.entries);
+	return normalizeEntries(json.entries, path);
 }
 
 /**
@@ -192,24 +193,24 @@ function bookLabelOf(path: string): string {
 }
 
 /**
- * 条目 → 所属挂载书的标签。合并后的条目不带书的身份，这里按内容指纹回查各书
- * （与 mergeEntries 的去重语义一致：同内容多书并存时归第一本）。补充设定与卡内嵌书的条目
+ * 条目按稳定身份回查来源；旧的无身份条目仍按正文兼容。补充设定与卡内嵌书的条目
  * 不在任何挂载书里 ⇒ undefined（它们没有「卸载」这个生命周期，不标）。
  */
 export function bookOfEntries(
 	mountedAbsPaths: string[],
 	load: (abs: string) => LorebookEntry[] = loadLorebookFile,
 ): (entry: LorebookEntry) => string | undefined {
-	const byFingerprint = new Map<string, string>();
+	const byIdentity = new Map<string, string>();
+	const byContent = new Map<string, string>();
 	for (const abs of mountedAbsPaths) {
 		if (!existsSync(abs)) continue;
 		const label = bookLabelOf(abs);
-		for (const e of load(abs)) {
-			const fp = e.content.trim();
-			if (fp && !byFingerprint.has(fp)) byFingerprint.set(fp, label);
+		for (const entry of load(abs)) {
+			if (entry.entryId) byIdentity.set(entry.entryId, label);
+			else if (entry.content.trim() && !byContent.has(entry.content.trim())) byContent.set(entry.content.trim(), label);
 		}
 	}
-	return (entry) => byFingerprint.get(entry.content.trim());
+	return (entry) => (entry.entryId ? byIdentity.get(entry.entryId) : undefined) ?? byContent.get(entry.content.trim());
 }
 
 /** 可写回源文件的字段（enabled 仍优先走 config.disabledLore 用户覆盖） */
@@ -225,22 +226,36 @@ export interface LoreEntryPatch {
 	enabled?: boolean;
 }
 
-/**
- * 按内容指纹在世界书 JSON 内原地改一条（保留未知 ST 字段）。
- * 兼容 ST 对象 entries 与卡内嵌/补充设定数组 entries。
- */
+/** 按稳定条目身份在世界书 JSON 内原地修改一条，保留未知 ST 字段。 */
 export function patchLorebookFileEntry(
 	path: string,
-	fingerprint: string,
+	entryIdOrFingerprint: string,
 	patch: LoreEntryPatch,
 ): { entry: LorebookEntry; newFingerprint: string } | null {
 	const json = readJsonFile(path) as Record<string, unknown>;
 	const raw = json.entries;
 	if (raw == null) return null;
 
-	const applyToRaw = (e: Record<string, unknown>): Record<string, unknown> | null => {
-		const content = typeof e.content === "string" ? e.content : "";
-		if (loreFingerprint(content) !== fingerprint) return null;
+	const pathKey = path.replace(/\\/g, "/");
+	const idFor = (entry: Record<string, unknown>, key: string) =>
+		JSON.stringify([pathKey, key.startsWith("key:") ? key : typeof entry.liyuan_id === "string" && entry.liyuan_id ? entry.liyuan_id.startsWith("index:") ? entry.liyuan_id : `id:${entry.liyuan_id}` : key]);
+	const rawEntries: Array<{ key: string; entry: Record<string, unknown>; index?: number }> = Array.isArray(raw)
+		? raw.flatMap((entry, index) => {
+			if (!entry || typeof entry !== "object") return [];
+			const item = entry as Record<string, unknown>;
+			return [{ key: typeof item.liyuan_id === "string" && item.liyuan_id.startsWith("index:") ? item.liyuan_id : `index:${index}`, entry: item, index }];
+		})
+		: raw && typeof raw === "object"
+			? Object.entries(raw).flatMap(([key, entry]) => entry && typeof entry === "object" ? [{ key: `key:${key}`, entry: entry as Record<string, unknown> }] : [])
+			: [];
+	const matching = rawEntries.filter(({ key, entry }) => {
+		if (idFor(entry, key) === entryIdOrFingerprint) return true;
+		return !entryIdOrFingerprint.startsWith("[") && typeof entry.content === "string" && loreFingerprint(entry.content) === entryIdOrFingerprint;
+	});
+	if (matching.length !== 1) return null;
+	const target = matching[0]!;
+
+	const applyToRaw = (e: Record<string, unknown>): Record<string, unknown> => {
 		const next = { ...e };
 		if (patch.constant !== undefined) next.constant = patch.constant;
 		if (patch.order !== undefined) {
@@ -277,74 +292,73 @@ export function patchLorebookFileEntry(
 	};
 
 	let found: LorebookEntry | null = null;
-	let newFp = fingerprint;
-
+	let newFp = typeof target.entry.content === "string" ? loreFingerprint(target.entry.content) : "";
 	if (Array.isArray(raw)) {
-		const list = raw.map((item) => {
+		const list = raw.map((item, index) => {
 			if (!item || typeof item !== "object") return item;
-			const patched = applyToRaw(item as Record<string, unknown>);
-			if (!patched) return item;
-			const norm = normalizeEntries([patched])[0];
-			found = norm;
-			newFp = loreFingerprint(norm.content);
+			const source = item as Record<string, unknown>;
+			const stable = { ...source, liyuan_id: typeof source.liyuan_id === "string" && source.liyuan_id ? source.liyuan_id : `index:${index}` };
+			if (index !== target.index) return stable;
+			const patched = applyToRaw(stable);
+			found = { ...normalizeEntries([patched], path)[0]!, entryId: idFor(patched, `index:${index}`) };
+			newFp = loreFingerprint(found.content);
 			return patched;
 		});
-		if (!found) return null;
 		json.entries = list;
 	} else if (raw && typeof raw === "object") {
 		const obj = { ...(raw as Record<string, unknown>) };
-		let hit = false;
-		for (const k of Object.keys(obj)) {
-			const item = obj[k];
-			if (!item || typeof item !== "object") continue;
-			const patched = applyToRaw(item as Record<string, unknown>);
-			if (!patched) continue;
-			obj[k] = patched;
-			const norm = normalizeEntries([patched])[0];
-			found = norm;
-			newFp = loreFingerprint(norm.content);
-			hit = true;
-			break;
-		}
-		if (!hit || !found) return null;
+		const objectKey = target.key.slice("key:".length);
+		const item = obj[objectKey];
+		if (!item || typeof item !== "object") return null;
+		const patched = applyToRaw(item as Record<string, unknown>);
+		obj[objectKey] = patched;
+		found = { ...normalizeEntries([patched], path)[0]!, entryId: idFor(patched, target.key) };
+		newFp = loreFingerprint(found.content);
 		json.entries = obj;
 	} else {
 		return null;
 	}
-
+	if (!found) return null;
 	writeFileSync(path, `${JSON.stringify(json, null, "\t")}\n`, "utf8");
 	return { entry: found, newFingerprint: newFp };
 }
 
-/**
- * 按内容指纹从世界书 JSON 里删除一条（其余条目原样保留，含未知 ST 字段）。
- * 兼容 ST 对象 entries（uid→条目）与卡内嵌/补充设定数组 entries。
- * 返回被删条目的归一化视图；未命中返回 null（文件不写）。
- */
-export function deleteLorebookFileEntry(path: string, fingerprint: string): LorebookEntry | null {
+/** 按稳定身份删除一个条目；旧内容指纹仅在文件中唯一时兼容。 */
+export function deleteLorebookFileEntry(path: string, entryIdOrFingerprint: string): LorebookEntry | null {
 	const json = readJsonFile(path) as Record<string, unknown>;
 	const raw = json.entries;
 	if (raw == null) return null;
 
-	const matches = (e: unknown): e is Record<string, unknown> =>
-		!!e &&
-		typeof e === "object" &&
-		typeof (e as Record<string, unknown>).content === "string" &&
-		loreFingerprint((e as Record<string, unknown>).content as string) === fingerprint;
-
-	let removed: LorebookEntry | null = null;
-
+	const pathKey = path.replace(/\\/g, "/");
+	const idFor = (entry: Record<string, unknown>, key: string) =>
+		JSON.stringify([pathKey, key.startsWith("key:") ? key : typeof entry.liyuan_id === "string" && entry.liyuan_id ? entry.liyuan_id.startsWith("index:") ? entry.liyuan_id : `id:${entry.liyuan_id}` : key]);
+	const entries: Array<{ key: string; entry: Record<string, unknown>; index?: number }> = Array.isArray(raw)
+		? raw.flatMap((entry, index) => {
+			if (!entry || typeof entry !== "object") return [];
+			const item = entry as Record<string, unknown>;
+			return [{ key: typeof item.liyuan_id === "string" && item.liyuan_id.startsWith("index:") ? item.liyuan_id : `index:${index}`, entry: item, index }];
+		})
+		: raw && typeof raw === "object"
+			? Object.entries(raw).flatMap(([key, entry]) => entry && typeof entry === "object" ? [{ key: `key:${key}`, entry: entry as Record<string, unknown> }] : [])
+			: [];
+	const matching = entries.filter(({ key, entry }) =>
+		idFor(entry, key) === entryIdOrFingerprint ||
+		(!entryIdOrFingerprint.startsWith("[") && typeof entry.content === "string" && loreFingerprint(entry.content) === entryIdOrFingerprint),
+	);
+	if (matching.length !== 1) return null;
+	const target = matching[0]!;
+	const removed = { ...normalizeEntries([target.entry], path)[0]!, entryId: idFor(target.entry, target.key) };
 	if (Array.isArray(raw)) {
-		const idx = raw.findIndex(matches);
-		if (idx < 0) return null;
-		removed = normalizeEntries([raw[idx]])[0];
-		json.entries = [...raw.slice(0, idx), ...raw.slice(idx + 1)];
+		const idx = target.index!;
+		json.entries = raw.flatMap((entry, index) => {
+			if (index === idx) return [];
+			if (!entry || typeof entry !== "object") return [entry];
+			const item = entry as Record<string, unknown>;
+			return [{ ...item, liyuan_id: typeof item.liyuan_id === "string" && item.liyuan_id ? item.liyuan_id : `index:${index}` }];
+		});
 	} else if (raw && typeof raw === "object") {
 		const obj = { ...(raw as Record<string, unknown>) };
-		const key = Object.keys(obj).find((k) => matches(obj[k]));
-		if (key === undefined) return null;
-		removed = normalizeEntries([obj[key]])[0];
-		delete obj[key];
+		delete obj[target.key.slice("key:".length)];
 		json.entries = obj;
 	} else {
 		return null;
@@ -416,6 +430,7 @@ export function appendLorebookFileEntry(path: string, input: NewLoreEntryInput):
 
 	const raw: Record<string, unknown> = {
 		uid,
+		...(!obj ? { liyuan_id: randomUUID() } : {}),
 		key: keys,
 		keys,
 		keysecondary: sec,
@@ -440,7 +455,7 @@ export function appendLorebookFileEntry(path: string, input: NewLoreEntryInput):
 	}
 	mkdirSync(dirname(path), { recursive: true });
 	writeFileSync(path, `${JSON.stringify(json, null, "\t")}\n`, "utf8");
-	return normalizeEntries([raw])[0];
+	return loadLorebookFile(path).find((entry) => loreFingerprint(entry.content) === fp) ?? null;
 }
 
 /**
@@ -527,15 +542,15 @@ export function appendOverlayEntry(path: string, input: OverlayEntryInput): Lore
 	return normalizeEntries([raw])[0];
 }
 
-/** 合并多来源条目，按 content 去重（卡内嵌书与独立世界书常常内容相同） */
+/** 合并来源时仅按稳定身份去重；正文相同的独立条目完整保留。 */
 export function mergeEntries(...sources: LorebookEntry[][]): LorebookEntry[] {
 	const seen = new Set<string>();
 	const merged: LorebookEntry[] = [];
 	for (const source of sources) {
 		for (const entry of source) {
-			const fingerprint = entry.content.trim();
-			if (!fingerprint || seen.has(fingerprint)) continue;
-			seen.add(fingerprint);
+			const key = entry.entryId ?? `legacy:${loreFingerprint(entry.content)}`;
+			if (seen.has(key)) continue;
+			seen.add(key);
 			merged.push(entry);
 		}
 	}

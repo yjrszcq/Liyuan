@@ -1909,46 +1909,60 @@ export function loreWriteTargets(cwd: string, config: RpConfig, scope?: string):
 	return known.map((k) => resolvePath(cwd, k));
 }
 
-/**
- * 按指纹改一条：扫遍可写目标，命中哪本改哪本。
- * 内容变了＝换身份（指纹是内容 md5），停用清单里的旧指纹必须跟着迁移，
- * 否则用户亲手关掉的条目会静默复活。
- */
+/** 按稳定条目身份修改；旧指纹只在全部可写目标中唯一时兼容。 */
 export function patchLoreEntryAnywhere(
 	cwd: string,
 	config: RpConfig,
-	fingerprint: string,
+	entryId: string,
 	patch: LoreEntryPatch,
 	scope?: string,
 ): { entry: LorebookEntry; newFingerprint: string; path: string } | null {
-	for (const abs of loreWriteTargets(cwd, config, scope)) {
-		if (!existsSync(abs)) continue;
-		const r = patchLorebookFileEntry(abs, fingerprint, patch);
+	const targets = loreWriteTargets(cwd, config, scope).filter((abs) => existsSync(abs));
+	if (!entryId.startsWith("[")) {
+		const matches = targets.flatMap((abs) => loadLorebookFile(abs).filter((entry) => loreFingerprint(entry.content) === entryId));
+		if (matches.length !== 1) return null;
+	}
+	for (const abs of targets) {
+		const loaded = loadLorebookFile(abs);
+		const before =
+			loaded.find((entry) => entry.entryId === entryId) ??
+			(!entryId.startsWith("[") ? loaded.find((entry) => loreFingerprint(entry.content) === entryId) : undefined);
+		if (!before && entryId.startsWith("[")) continue;
+		const legacyDisabled = before && config.disabledLore?.includes(loreFingerprint(before.content));
+		const enabledBefore = before ? applyDisabledLore([before], config.disabledLore)[0]!.enabled : true;
+		const r = patchLorebookFileEntry(abs, entryId, patch);
 		if (!r) continue;
-		if (r.newFingerprint !== fingerprint && config.disabledLore?.includes(fingerprint)) {
-			const disabled = config.disabledLore.map((d) => (d === fingerprint ? r.newFingerprint : d));
-			writeJsonWithBackup(configPath(cwd), { ...config, disabledLore: disabled });
+		if (patch.content !== undefined && legacyDisabled && r.entry.entryId) {
+			const next = {
+				...config,
+				disabledLore: toggleDisabledLore(config.disabledLore, [r.entry.entryId], enabledBefore),
+			} as Record<string, unknown>;
+			writeJsonWithBackup(configPath(cwd), next);
 		}
 		return { ...r, path: relToCwd(cwd, abs) };
 	}
 	return null;
 }
 
-/** 按指纹删一条：同一寻址；顺手清掉停用清单里的残留指纹（删掉的条目不该继续占位）。 */
+/** 按稳定条目身份删除；旧指纹只在全部可写目标中唯一时兼容。 */
 export function deleteLoreEntryAnywhere(
 	cwd: string,
 	config: RpConfig,
-	fingerprint: string,
+	entryId: string,
 	scope?: string,
 ): { entry: LorebookEntry; path: string } | null {
-	for (const abs of loreWriteTargets(cwd, config, scope)) {
-		if (!existsSync(abs)) continue;
-		const removed = deleteLorebookFileEntry(abs, fingerprint);
+	const targets = loreWriteTargets(cwd, config, scope).filter((abs) => existsSync(abs));
+	if (!entryId.startsWith("[")) {
+		const matches = targets.flatMap((abs) => loadLorebookFile(abs).filter((entry) => loreFingerprint(entry.content) === entryId));
+		if (matches.length !== 1) return null;
+	}
+	for (const abs of targets) {
+		const removed = deleteLorebookFileEntry(abs, entryId);
 		if (!removed) continue;
-		if (config.disabledLore?.includes(fingerprint)) {
-			const disabled = config.disabledLore.filter((d) => d !== fingerprint);
+		if (removed.entryId && config.disabledLore?.length) {
+			const disabled = config.disabledLore.filter((value) => value !== `lore:on:${removed.entryId}` && value !== `lore:off:${removed.entryId}`);
 			const next = { ...config } as Record<string, unknown>;
-			if (disabled.length > 0) next.disabledLore = disabled;
+			if (disabled.length) next.disabledLore = disabled;
 			else delete next.disabledLore;
 			writeJsonWithBackup(configPath(cwd), next);
 		}
@@ -2047,9 +2061,9 @@ export function loadMergedLoreMarked(cwd: string, config: RpConfig): Array<Loreb
 	const sources = new Map<string, string>();
 	for (const rel of mountedLorebookPaths(config)) {
 		const abs = resolvePath(cwd, rel);
-		if (existsSync(abs)) for (const entry of loadLorebookFile(abs)) sources.set(loreFingerprint(entry.content), rel);
+		if (existsSync(abs)) for (const entry of loadLorebookFile(abs)) if (entry.entryId) sources.set(entry.entryId, rel);
 	}
-	return entries.map((e) => ({ ...e, ...(sources.get(loreFingerprint(e.content)) ? { source: sources.get(loreFingerprint(e.content)) } : {}) }));
+	return entries.map((entry) => ({ ...entry, ...(entry.entryId && sources.get(entry.entryId) ? { source: sources.get(entry.entryId) } : {}) }));
 }
 
 // ---------- persona 投影（PLAN-PANELS-V2 §2.5：config.userName/userPersona=当前 persona 的镜像） ----------
@@ -5521,6 +5535,7 @@ async function routeApiRequest(req: IncomingMessage, res: ServerResponse, host: 
 				const mounted = mountedLorebookPaths(config);
 				const mapEntries = (entries: LorebookEntry[], source: LoreSource) =>
 					entries.map((e) => ({
+						entryId: e.entryId,
 						fingerprint: loreFingerprint(e.content),
 						comment: e.comment,
 						keys: e.keys,
@@ -5574,6 +5589,7 @@ async function routeApiRequest(req: IncomingMessage, res: ServerResponse, host: 
 				return true;
 			}
 			case "GET /api/lorebook/entry": {
+				const entryId = query.get("id") ?? "";
 				const fp = query.get("fp") ?? "";
 				const config = loadConfig(host.cwd);
 				// 在全部库文件里找（浏览未挂载书时也能展开正文）
@@ -5581,20 +5597,15 @@ async function routeApiRequest(req: IncomingMessage, res: ServerResponse, host: 
 				for (const b of listLorebookFiles(host.cwd, config)) {
 					candidates.push({ abs: resolvePath(host.cwd, b.path), source: "file" });
 				}
-				let found: LorebookEntry | null = null;
-				let source: LoreSource = "file";
-				for (const c of candidates) {
-					if (!existsSync(c.abs)) continue;
-					const hit = applyDisabledLore(loadLorebookFile(c.abs), config.disabledLore).find(
-						(e) => loreFingerprint(e.content) === fp,
-					);
-					if (hit) {
-						found = hit;
-						source = c.source;
-						break;
-					}
-				}
-				if (!found) throw new Error(t("条目不存在（世界书可能已更换）"));
+				const matchingEntries = candidates.flatMap((candidate) => {
+					if (!existsSync(candidate.abs)) return [];
+					return applyDisabledLore(loadLorebookFile(candidate.abs), config.disabledLore)
+						.filter((entry) => entryId ? entry.entryId === entryId : loreFingerprint(entry.content) === fp)
+						.map((entry) => ({ entry, source: candidate.source }));
+				});
+				const found = matchingEntries.length === 1 ? matchingEntries[0]!.entry : null;
+				const source: LoreSource = matchingEntries.length === 1 ? matchingEntries[0]!.source : "file";
+				if (!found) throw new Error(t("条目不存在或指纹对应多个条目（请使用稳定条目 ID）"));
 				sendJson(res, 200, {
 					content: found.content,
 					comment: found.comment,
@@ -5605,7 +5616,8 @@ async function routeApiRequest(req: IncomingMessage, res: ServerResponse, host: 
 					selective: found.selective,
 					order: found.order,
 					source,
-					fingerprint: fp,
+					entryId: found.entryId,
+					fingerprint: loreFingerprint(found.content),
 				});
 				return true;
 			}
@@ -5674,6 +5686,7 @@ async function routeApiRequest(req: IncomingMessage, res: ServerResponse, host: 
 			case "PUT /api/lorebook/entry": {
 				if (refuseWhileStreaming()) return true;
 				const body = JSON.parse(await readBody(req)) as {
+					entryId?: string;
 					fingerprint?: string;
 					path?: string;
 					constant?: boolean;
@@ -5684,8 +5697,8 @@ async function routeApiRequest(req: IncomingMessage, res: ServerResponse, host: 
 					comment?: string;
 					content?: string;
 				};
-				const fp = (body.fingerprint ?? "").trim();
-				if (!fp) throw new Error(t("缺少 fingerprint"));
+				const entryId = (body.entryId ?? body.fingerprint ?? "").trim();
+				if (!entryId) throw new Error(t("缺少 entryId"));
 				const scopePath = typeof body.path === "string" && body.path.trim() ? body.path.trim() : undefined;
 				const config = loadConfig(host.cwd);
 
@@ -5704,7 +5717,7 @@ async function routeApiRequest(req: IncomingMessage, res: ServerResponse, host: 
 				if (Object.keys(patch).length === 0) throw new Error(t("没有可更新的字段"));
 
 				// 传 path 时在指定书文件内限域定位，避免多本书含同内容条目时改错其他书
-				const result = patchLoreEntryAnywhere(host.cwd, config, fp, patch, scopePath);
+				const result = patchLoreEntryAnywhere(host.cwd, config, entryId, patch, scopePath);
 				if (!result) throw new Error(t("未找到可写条目（世界书可能已更换，或条目不在挂载书/补充设定中）"));
 
 				// constant / order / content 影响注入，重装会话
@@ -5712,6 +5725,7 @@ async function routeApiRequest(req: IncomingMessage, res: ServerResponse, host: 
 				host.notify("info", t("世界书条目已保存"));
 				sendJson(res, 200, {
 					ok: true,
+					entryId: result.entry.entryId,
 					fingerprint: result.newFingerprint,
 					constant: result.entry.constant,
 					order: result.entry.order,
@@ -5726,12 +5740,12 @@ async function routeApiRequest(req: IncomingMessage, res: ServerResponse, host: 
 			 */
 			case "DELETE /api/lorebook/entry": {
 				if (refuseWhileStreaming()) return true;
-				const fp = (query.get("fp") ?? query.get("fingerprint") ?? "").trim();
-				if (!fp) throw new Error(t("缺少条目 fingerprint"));
+				const entryId = (query.get("id") ?? query.get("fp") ?? query.get("fingerprint") ?? "").trim();
+				if (!entryId) throw new Error(t("缺少条目 ID"));
 				const pathQ = (query.get("path") ?? "").replace(/\\/g, "/").trim();
 				const config = loadConfig(host.cwd);
 				// 寻址（含 path=agent 只删补充设定）与停用清单清理都在 deleteLoreEntryAnywhere 里
-				const r = deleteLoreEntryAnywhere(host.cwd, config, fp, pathQ || undefined);
+				const r = deleteLoreEntryAnywhere(host.cwd, config, entryId, pathQ || undefined);
 				if (!r) throw new Error(t("未找到该条目（世界书可能已更换，或条目不在可写文件中）"));
 				await host.softRefreshConfig();
 				host.notify("info", t("已删除条目「{title}」", { title: r.entry.comment || r.entry.keys[0] || fp }));
@@ -5755,34 +5769,43 @@ async function routeApiRequest(req: IncomingMessage, res: ServerResponse, host: 
 			case "POST /api/lorebook/toggle": {
 				if (refuseWhileStreaming()) return true;
 				const body = JSON.parse(await readBody(req)) as {
+					entryId?: string;
+					entryIds?: string[];
 					fingerprint?: string;
 					fingerprints?: string[];
 					enabled?: boolean;
 				};
 				// 单条与批量（过滤结果全启/全停）共用一个端点
-				const fps = [
-					...(body.fingerprint ? [body.fingerprint] : []),
-					...(Array.isArray(body.fingerprints) ? body.fingerprints.filter((f): f is string => typeof f === "string") : []),
+				const entryIds = [
+					...(body.entryId ? [body.entryId] : []),
+					...(Array.isArray(body.entryIds) ? body.entryIds.filter((id): id is string => typeof id === "string") : []),
 				];
-				if (fps.length === 0) throw new Error(t("缺少 fingerprint(s)"));
+				const legacyFingerprints = [
+					...(body.fingerprint ? [body.fingerprint] : []),
+					...(Array.isArray(body.fingerprints) ? body.fingerprints.filter((id): id is string => typeof id === "string") : []),
+				];
+				if (entryIds.length + legacyFingerprints.length === 0) throw new Error(t("缺少 fingerprint(s)"));
 				const config = loadConfig(host.cwd);
-				const disabled = new Set(config.disabledLore ?? []);
-				// 启用方向：光摘 disabledLore 恢复不了源文件里本就 disabled 的条目（导入即关闭是常态），
-				// 必须把 enable 写回源文件——否则「启用」对这类条目是空操作。
-				const enableCandidates = body.enabled
-					? listLorebookFiles(host.cwd, config).map((b) => resolvePath(host.cwd, b.path))
-					: null;
-				for (const fp of fps) {
-					if (body.enabled) {
-						disabled.delete(fp);
-						if (enableCandidates) {
-							for (const abs of enableCandidates) {
-								if (!existsSync(abs)) continue;
-								if (patchLorebookFileEntry(abs, fp, { enabled: true })) break;
-							}
+				const disabled = new Set(toggleDisabledLore(config.disabledLore, entryIds, body.enabled === true));
+				for (const fingerprint of legacyFingerprints) {
+					const targets = listLorebookFiles(host.cwd, config).map((book) => resolvePath(host.cwd, book.path)).filter(existsSync);
+					const matches = targets.flatMap((abs) => loadLorebookFile(abs).filter((entry) => loreFingerprint(entry.content) === fingerprint));
+					if (matches.length !== 1) throw new Error(t("条目指纹对应多个条目，请重新加载后使用稳定条目 ID"));
+					if (body.enabled) disabled.delete(fingerprint);
+					else disabled.add(fingerprint);
+				}
+				if (body.enabled) {
+					for (const entryId of entryIds) {
+						for (const book of listLorebookFiles(host.cwd, config)) {
+							const abs = resolvePath(host.cwd, book.path);
+							if (existsSync(abs) && patchLorebookFileEntry(abs, entryId, { enabled: true })) break;
 						}
-					} else {
-						disabled.add(fp);
+					}
+					for (const fingerprint of legacyFingerprints) {
+						for (const book of listLorebookFiles(host.cwd, config)) {
+							const abs = resolvePath(host.cwd, book.path);
+							if (existsSync(abs) && patchLorebookFileEntry(abs, fingerprint, { enabled: true })) break;
+						}
 					}
 				}
 				const next = { ...config, disabledLore: [...disabled] } as Record<string, unknown>;

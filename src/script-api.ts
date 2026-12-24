@@ -1465,14 +1465,14 @@ export class ScriptApiService {
 				}
 
 				case "lorebooks.updateEntry": {
-					const fingerprint = typeof params.fingerprint === "string" ? params.fingerprint.trim() : "";
-					if (!fingerprint) {
+					const entryId = typeof params.entryId === "string" ? params.entryId.trim() : typeof params.fingerprint === "string" ? params.fingerprint.trim() : "";
+					if (!entryId) {
 						return {
 							ok: false,
 							action,
 							requestId,
 							target: this.#host.getTarget(),
-							error: { code: "invalid_input", message: "lorebooks.updateEntry 需要提供 fingerprint" },
+							error: { code: "invalid_input", message: "lorebooks.updateEntry 需要提供 entryId" },
 						};
 					}
 					const patch: { title?: string; keys?: string[]; content?: string; constant?: boolean } = {};
@@ -1480,14 +1480,14 @@ export class ScriptApiService {
 					if (typeof params.content === "string") patch.content = params.content;
 					if (Array.isArray(params.keys)) patch.keys = params.keys.map((k) => String(k).trim()).filter(Boolean);
 					if (typeof params.constant === "boolean") patch.constant = params.constant;
-					const updated = this.#host.getLoreHost().update(fingerprint, patch);
+					const updated = this.#host.getLoreHost().update(entryId, patch);
 					if (!updated) {
 						return {
 							ok: false,
 							action,
 							requestId,
 							target: this.#host.getTarget(),
-							error: { code: "not_found", message: `未找到指纹为 ${fingerprint} 的世界书条目` },
+							error: { code: "not_found", message: `未找到条目 ID 为 ${entryId} 的世界书条目` },
 						};
 					}
 					return {
@@ -1501,24 +1501,24 @@ export class ScriptApiService {
 				}
 
 				case "lorebooks.removeEntry": {
-					const fingerprint = typeof params.fingerprint === "string" ? params.fingerprint.trim() : "";
-					if (!fingerprint) {
+					const entryId = typeof params.entryId === "string" ? params.entryId.trim() : typeof params.fingerprint === "string" ? params.fingerprint.trim() : "";
+					if (!entryId) {
 						return {
 							ok: false,
 							action,
 							requestId,
 							target: this.#host.getTarget(),
-							error: { code: "invalid_input", message: "lorebooks.removeEntry 需要提供 fingerprint" },
+							error: { code: "invalid_input", message: "lorebooks.removeEntry 需要提供 entryId" },
 						};
 					}
-					const removed = this.#host.getLoreHost().remove(fingerprint);
+					const removed = this.#host.getLoreHost().remove(entryId);
 					if (!removed) {
 						return {
 							ok: false,
 							action,
 							requestId,
 							target: this.#host.getTarget(),
-							error: { code: "not_found", message: `未找到指纹为 ${fingerprint} 的世界书条目` },
+							error: { code: "not_found", message: `未找到条目 ID 为 ${entryId} 的世界书条目` },
 						};
 					}
 					return {

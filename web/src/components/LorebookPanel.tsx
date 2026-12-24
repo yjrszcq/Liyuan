@@ -121,9 +121,9 @@ function EntryRow({
 	busy: boolean;
 	expandTick: number;
 	expanded: boolean;
-	onToggle: (fingerprint: string, enabled: boolean) => void;
+	onToggle: (entryId: string, enabled: boolean) => void;
 	onPatch: (body: LoreEntryPatchBody, doneText?: string) => void;
-	onDelete: (fingerprint: string) => void;
+	onDelete: (entryId: string) => void;
 	onOpenDetail?: (e: LoreEntryView) => void;
 }) {
 	const [open, setOpen] = useState(false);
@@ -152,7 +152,7 @@ function EntryRow({
 	const loadFull = async () => {
 		if (full !== null) return full;
 		try {
-			const r = await apiGet<{ content: string }>(`/api/lorebook/entry?fp=${encodeURIComponent(e.fingerprint)}`);
+			const r = await apiGet<{ content: string }>(`/api/lorebook/entry?id=${encodeURIComponent(e.entryId)}`);
 			setFull(r.content);
 			return r.content;
 		} catch {
@@ -185,7 +185,7 @@ function EntryRow({
 		const secondaryKeys = parseKeyLine(draftSec);
 		onPatch(
 			{
-				fingerprint: e.fingerprint,
+				entryId: e.entryId,
 				comment: draftComment,
 				order: Number.isFinite(order) ? order : e.order,
 				constant: draftConstant,
@@ -203,7 +203,7 @@ function EntryRow({
 	const flipLight = () => {
 		if (!e.enabled) return;
 		onPatch(
-			{ fingerprint: e.fingerprint, constant: !e.constant },
+			{ entryId: e.entryId, constant: !e.constant },
 			e.constant ? t("已改为绿灯（关键词触发）") : t("已改为蓝灯（常驻）"),
 		);
 	};
@@ -256,7 +256,7 @@ function EntryRow({
 								<button type="button" className="drawer-btn" disabled={busy} onClick={() => void startEdit()}>
 									{t("编辑")}
 								</button>
-								<ConfirmButton disabled={busy} confirmText={t("确认删除")} onConfirm={() => onDelete(e.fingerprint)}>
+								<ConfirmButton disabled={busy} confirmText={t("确认删除")} onConfirm={() => onDelete(e.entryId)}>
 									{t("删除")}
 								</ConfirmButton>
 							</div>
@@ -345,7 +345,7 @@ function EntryRow({
 					checked={e.enabled}
 					disabled={busy}
 					title={e.enabled ? t("停用该条目") : t("启用该条目")}
-					onChange={(v) => onToggle(e.fingerprint, v)}
+					onChange={(v) => onToggle(e.entryId, v)}
 				/>
 			</div>
 		</div>
@@ -1072,9 +1072,9 @@ export function LorebookDetailPane({
 		}
 	};
 
-	const toggleEntry = (fingerprint: string, enabled: boolean) =>
+	const toggleEntry = (entryId: string, enabled: boolean) =>
 		run(async () => {
-			await apiPost("/api/lorebook/toggle", { fingerprint, enabled });
+			await apiPost("/api/lorebook/toggle", { entryId, enabled });
 			syncAll();
 		});
 
@@ -1084,10 +1084,10 @@ export function LorebookDetailPane({
 			syncAll();
 		}, doneText);
 
-	const removeEntry = (fingerprint: string) => {
+	const removeEntry = (entryId: string) => {
 		if (!bookPath) return;
 		run(async () => {
-			await apiDelete(`/api/lorebook/entry?fp=${encodeURIComponent(fingerprint)}&path=${encodeURIComponent(bookPath)}`);
+			await apiDelete(`/api/lorebook/entry?id=${encodeURIComponent(entryId)}&path=${encodeURIComponent(bookPath)}`);
 			syncAll();
 		}, t("条目已删除"));
 	};
@@ -1511,7 +1511,7 @@ export function LorebookDetailPane({
 								) : (
 									filteredEntries.slice(0, limit).map((e) => (
 										<EntryRow
-											key={e.fingerprint}
+											key={e.entryId}
 											e={e}
 											busy={busy}
 											expandTick={expandTick}

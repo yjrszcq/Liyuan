@@ -5,6 +5,7 @@ import { runUnifiedStageTool, unifiedStageTools, type UnifiedStageDeps } from ".
 import { checkWriteGate } from "../src/tools/gate.ts";
 import {
 	lorebookList,
+	lorebookRead,
 	lorebookSearch,
 	lorebookToggle,
 	type LoreDeps,
@@ -165,7 +166,7 @@ test("写入门禁：读不到用户原文时宁拦勿写", () => {
 
 // ---------------- M-D2：写侧 / 列举 / 启停 ----------------
 
-test("lorebook_list：给目录不给正文；标出常驻/已停用；带指纹供 toggle 取用", async () => {
+	test("lorebook_list：给目录不给正文；标出常驻/已停用；带稳定条目 ID", async () => {
 	const d = deps({
 		listLore: () => [
 			{ comment: "甲", keys: ["甲键"], content: "甲的正文内容", constant: true, enabled: true },
@@ -177,7 +178,7 @@ test("lorebook_list：给目录不给正文；标出常驻/已停用；带指纹
 	assert.match(r.text, /共 2 条/);
 	assert.match(r.text, /甲.*常驻/s);
 	assert.match(r.text, /乙.*已停用/s);
-	assert.match(r.text, /指纹 fp-6/, "指纹要给出来，否则 toggle 无从取");
+	assert.match(r.text, /条目 ID fp-6/, "条目 ID 要给出来供读取和写入");
 	assert.doesNotMatch(r.text, /甲的正文内容/, "列举只给目录，正文归 lorebook_search");
 
 	// keyword 过滤 + 无命中如实说
@@ -185,18 +186,30 @@ test("lorebook_list：给目录不给正文；标出常驻/已停用；带指纹
 	assert.match((await lorebookList.run({ keyword: "丙" }, d, stageCtx)).text, /无标题\/关键词含/);
 });
 
-test("lorebook_toggle：缺参明确报错；启停回执说明持久语义", async () => {
-	const d = deps({ toggleLore: (fps) => fps.length });
-	assert.match((await lorebookToggle.run({ enabled: false }, d, stageCtx)).text, /缺少 fingerprints/);
-	assert.match((await lorebookToggle.run({ fingerprints: ["a"] }, d, stageCtx)).text, /缺少 enabled/);
+	test("lorebook_toggle：缺参明确报错；启停回执说明持久语义", async () => {
+	const d = deps({ toggleLore: (ids) => ids.length });
+	assert.match((await lorebookToggle.run({ enabled: false }, d, stageCtx)).text, /缺少 entryIds/);
+	assert.match((await lorebookToggle.run({ entryIds: ["a"] }, d, stageCtx)).text, /缺少 enabled/);
 
-	const off = await lorebookToggle.run({ fingerprints: ["a", "b"], enabled: false }, d, stageCtx);
+	const off = await lorebookToggle.run({ entryIds: ["a", "b"], enabled: false }, d, stageCtx);
 	assert.match(off.text, /已停用 2 条/);
 	assert.match(off.text, /跨会话保留/, "必须说清这是持久开关不是本拍忽略");
 	assert.match(off.text, /不再注入上下文/);
 
-	const on = await lorebookToggle.run({ fingerprints: ["a"], enabled: true }, d, stageCtx);
+	const on = await lorebookToggle.run({ entryIds: ["a"], enabled: true }, d, stageCtx);
 	assert.match(on.text, /已启用 1 条/);
+});
+
+test("lorebook_read：重复正文通过稳定 ID 精确读取，旧指纹产生歧义时拒绝", async () => {
+	const d = deps({
+		listLore: () => [
+			{ entryId: "a", uid: 1, comment: "甲", keys: [], content: "同一正文" },
+			{ entryId: "b", uid: 1, comment: "乙", keys: [], content: "同一正文" },
+		],
+		fingerprint: () => "same-fp",
+	});
+	assert.match((await lorebookRead.run({ ref: "lore:b" }, d, stageCtx)).text, /同一正文/);
+	assert.equal((await lorebookRead.run({ ref: "same-fp" }, d, stageCtx)).isError, true);
 });
 
 test("依赖缺失的工具不上清单（工具存在却恒回「不支持」会让模型反复试）", () => {
@@ -227,11 +240,17 @@ test("依赖缺失的工具不上清单（工具存在却恒回「不支持」�
 	]);
 });
 
-test("toggleDisabledLore：与 M-C2 协议禁用同一条指纹通道，重复停用不产生重复项", async () => {
-	const { toggleDisabledLore } = await import("../src/lorebook.ts");
-	assert.deepEqual(toggleDisabledLore([], ["a"], false), ["a"]);
-	assert.deepEqual(toggleDisabledLore(["a"], ["a"], false), ["a"], "重复停用不该出现两份");
-	assert.deepEqual(toggleDisabledLore(["a", "b"], ["a"], true), ["b"]);
-	assert.deepEqual(toggleDisabledLore(undefined, ["x"], false), ["x"]);
-	assert.deepEqual(toggleDisabledLore(["a"], ["不存在"], true), ["a"], "启用未停用项是无操作");
+	test("toggleDisabledLore：按条目身份记录覆盖，同一正文可独立启停且保留旧指纹默认值", async () => {
+	const { applyDisabledLore, loreFingerprint, toggleDisabledLore } = await import("../src/lorebook.ts");
+	assert.deepEqual(toggleDisabledLore([], ["a"], false), ["lore:off:a"]);
+	assert.deepEqual(toggleDisabledLore(["lore:off:a"], ["a"], false), ["lore:off:a"], "重复停用不该出现两份");
+	assert.deepEqual(toggleDisabledLore(["old-fp", "lore:off:a"], ["a"], true), ["old-fp", "lore:on:a"]);
+	const entries = [
+		{ entryId: "a", uid: 0, keys: [], secondaryKeys: [], comment: "甲", content: "相同正文", constant: false, enabled: true, selective: false, order: 0 },
+		{ entryId: "b", uid: 0, keys: [], secondaryKeys: [], comment: "乙", content: "相同正文", constant: false, enabled: true, selective: false, order: 0 },
+	];
+	const oldDisabled = applyDisabledLore(entries, [loreFingerprint("相同正文")]);
+	assert.deepEqual(oldDisabled.map((entry) => entry.enabled), [false, false]);
+	const migrated = toggleDisabledLore([loreFingerprint("相同正文")], ["a"], true);
+	assert.deepEqual(applyDisabledLore(entries, migrated).map((entry) => entry.enabled), [true, false]);
 });

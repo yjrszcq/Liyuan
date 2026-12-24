@@ -101,6 +101,7 @@ function createTestHost() {
 
 	const loreEntries: Array<LorebookEntry & { agentWritten?: boolean }> = [
 		{
+			entryId: "book-entry-1",
 			uid: 1,
 			comment: "青云剑诀",
 			keys: ["剑诀", "青云"],
@@ -230,16 +231,16 @@ function createTestHost() {
 				loreEntries.push(entry);
 				return entry;
 			},
-			update: (fp, patch) => {
-				const hit = loreEntries.find((e) => e.fingerprint === fp);
+			update: (entryId, patch) => {
+				const hit = loreEntries.find((e) => e.entryId === entryId);
 				if (!hit) return null;
 				if (patch.title !== undefined) hit.comment = patch.title;
 				if (patch.content !== undefined) hit.content = patch.content;
 				if (patch.keys !== undefined) hit.keys = patch.keys;
-				return { entry: { ...hit }, newFingerprint: fp, path: "assets/lorebooks/sect.json" };
+				return { entry: { ...hit }, newFingerprint: "fp-updated", path: "assets/lorebooks/sect.json" };
 			},
-			remove: (fp) => {
-				const idx = loreEntries.findIndex((e) => e.fingerprint === fp);
+			remove: (entryId) => {
+				const idx = loreEntries.findIndex((e) => e.entryId === entryId);
 				if (idx < 0) return null;
 				const [removed] = loreEntries.splice(idx, 1);
 				return { entry: removed!, path: "assets/lorebooks/sect.json" };
@@ -547,6 +548,17 @@ test("ScriptApiService：世界书、项目文件、宏与正则纯计算", asyn
 		assert.ok(ejsOut.text.includes("地点:山门"));
 		assert.ok(ejsOut.text.includes("剑意:99"));
 		assert.ok(ejsOut.text.includes("青云门镇派剑法。"));
+		const updated = await h.api.invoke({
+			action: "lorebooks.updateEntry",
+			params: { entryId: "book-entry-1", title: "已更新条目" },
+		});
+		assert.equal(updated.ok, true, JSON.stringify(updated));
+		assert.equal((updated.result as { entry: LorebookEntry }).entry.comment, "已更新条目");
+		const removed = await h.api.invoke({
+			action: "lorebooks.removeEntry",
+			params: { entryId: "book-entry-1" },
+		});
+		assert.equal(removed.ok, true);
 		const afterState = await h.api.invoke({ action: "state.read" });
 		assert.equal(((afterState.result as { state: WorldState }).state.mvu as Record<string, unknown>)?.剑意, 99);
 

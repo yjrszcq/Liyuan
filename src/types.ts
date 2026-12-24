@@ -24,6 +24,8 @@ export interface CharacterCard {
 
 /** 归一化后的世界书条目（兼容 ST world info 格式与卡内嵌 character_book 格式） */
 export interface LorebookEntry {
+	/** 稳定管理身份，由来源文件及文件内原生键或梨园 ID 构成。 */
+	entryId?: string;
 	uid: number;
 	keys: string[];
 	secondaryKeys: string[];
@@ -175,8 +177,9 @@ export interface RpConfig {
 	greeting: boolean;
 	/** 开场白选择：0=卡的 first_mes（默认），1..n=alternate_greetings 第 n 条；越界回落 first_mes */
 	greetingIndex?: number;
-	/** 被用户停用的世界书条目（内容指纹列表，见 lorebook.ts loreFingerprint；跨 uid 冲突稳定） */
+	/** 被用户停用的世界书条目身份；兼容旧版内容指纹记录。 */
 	disabledLore?: string[];
+
 	/** /import 清洗时额外剥离的标签（叠加在默认思维链/状态栏列表之上，按预设约定配置） */
 	importStripTags?: string[];
 	/** 转换后的预设文件路径（liyuan-preset.json，可选；由 scripts/convert-preset.mjs 生成） */

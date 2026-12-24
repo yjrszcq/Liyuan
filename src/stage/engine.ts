@@ -2770,7 +2770,7 @@ export class StageEngine {
 						entry: {
 							...h.entry,
 							content,
-							source: marked?.find((e) => loreFingerprint(e.content) === loreFingerprint(h.entry.content))?.source,
+							source: marked?.find((e) => e.entryId === h.entry.entryId)?.source,
 						},
 					});
 				}

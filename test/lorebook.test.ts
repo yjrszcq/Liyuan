@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 
 import {
 	appendLorebookFileEntry,
+	applyDisabledLore,
 	constantEntries,
 	deleteLorebookFileEntry,
 	loadLorebookFile,
@@ -17,8 +18,69 @@ import {
 	scanEntries,
 	searchEntries,
 } from "../src/lorebook.ts";
+import { patchLoreEntryAnywhere } from "../server/rest.ts";
 
 const bookPath = fileURLToPath(new URL("../assets/lorebooks/Mistvale.json", import.meta.url));
+
+	test("旧停用指纹下编辑重复正文条目：目标状态不因正文变化而复活", () => {
+	const cwd = mkdtempSync(join(tmpdir(), "liyuan-lore-migrate-"));
+	try {
+		const rel = "assets/lorebooks/duplicate.json";
+		const abs = join(cwd, rel);
+		mkdirSync(join(cwd, "assets/lorebooks"), { recursive: true });
+		writeFileSync(abs, JSON.stringify({ entries: {
+			"a": { uid: 4, comment: "甲", key: ["same"], content: "相同正文" },
+			"b": { uid: 4, comment: "乙", key: ["same"], content: "相同正文" },
+		} }), "utf8");
+		const config = { card: "cards/test.json", lorebooks: [rel], disabledLore: [loreFingerprint("相同正文")] } as Parameters<typeof patchLoreEntryAnywhere>[1];
+		const target = loadLorebookFile(abs)[1]!;
+		const updated = patchLoreEntryAnywhere(cwd, config, target.entryId!, { content: "乙的新正文" }, rel);
+		assert.ok(updated);
+		const savedConfig = JSON.parse(readFileSync(join(cwd, "liyuan.config.json"), "utf8")) as { disabledLore: string[] };
+		assert.ok(savedConfig.disabledLore.includes(`lore:off:${target.entryId}`));
+		assert.deepEqual(applyDisabledLore(loadLorebookFile(abs), savedConfig.disabledLore).map((entry) => entry.enabled), [false, false]);
+	} finally {
+		rmSync(cwd, { recursive: true, force: true });
+	}
+});
+
+	test("世界书条目身份：重复正文按来源键区分，修改正文后身份保持稳定", () => {
+	const dir = mkdtempSync(join(tmpdir(), "liyuan-lore-id-"));
+	try {
+		const objectPath = join(dir, "object.json");
+		writeFileSync(objectPath, JSON.stringify({ entries: {
+			"a": { uid: 7, comment: "甲", key: ["same"], content: "相同正文", disable: false },
+			"b": { uid: 7, comment: "乙", key: ["same"], content: "相同正文", disable: false },
+		} }), "utf8");
+		const objectEntries = loadLorebookFile(objectPath);
+		assert.equal(new Set(objectEntries.map((entry) => entry.entryId)).size, 2, "重复 uid 也不能合并对象键不同的条目");
+		assert.equal(mergeEntries(objectEntries, objectEntries).length, 2);
+		const objectTarget = objectEntries[1]!;
+		const objectUpdated = patchLorebookFileEntry(objectPath, objectTarget.entryId!, { content: "乙的新正文" });
+		assert.ok(objectUpdated);
+		assert.equal(objectUpdated.entry.entryId, objectTarget.entryId);
+		assert.deepEqual(loadLorebookFile(objectPath).map((entry) => entry.content), ["相同正文", "乙的新正文"]);
+		assert.ok(deleteLorebookFileEntry(objectPath, objectTarget.entryId!));
+		assert.deepEqual(loadLorebookFile(objectPath).map((entry) => entry.content), ["相同正文"]);
+
+		const arrayPath = join(dir, "array.json");
+		writeFileSync(arrayPath, JSON.stringify({ entries: [
+			{ comment: "甲", content: "相同正文" },
+			{ comment: "乙", content: "相同正文" },
+		] }), "utf8");
+		const before = loadLorebookFile(arrayPath);
+		assert.equal(new Set(before.map((entry) => entry.entryId)).size, 2);
+		const target = before[1]!;
+		const updated = patchLorebookFileEntry(arrayPath, target.entryId!, { content: "乙的新正文" });
+		assert.ok(updated);
+		assert.equal(updated.entry.entryId, target.entryId);
+		assert.deepEqual(loadLorebookFile(arrayPath).map((entry) => entry.content), ["相同正文", "乙的新正文"]);
+		assert.ok(deleteLorebookFileEntry(arrayPath, before[0]!.entryId!));
+		assert.equal(loadLorebookFile(arrayPath)[0]!.entryId, target.entryId, "删除前项后目标身份不可随数组下标漂移");
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
 
 test("ST 世界书格式加载（key/disable/order）", () => {
 	const entries = loadLorebookFile(bookPath);
