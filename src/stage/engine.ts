@@ -621,12 +621,23 @@ export const mergeFinalText = (draft: string, text: string, terminalText?: strin
 		}
 		tail = tail.trim();
 		if (!tail || base.includes(tail)) return base;
-		if (tail.startsWith(d) && d) tail = tail.slice(d.length).trim();
+		if (d && tail.startsWith(d) && /^(?:[ \t]*\r?\n|[ \t]*$)/.test(tail.slice(d.length))) tail = tail.slice(d.length).trim();
 		tail = tail.replace(/<content>([\s\S]*?)<\/content>/g, (_whole, inner: string) => {
 			const trimmed = trimContentBodyRepeat(d, inner);
 			return trimmed ? `<content>${trimmed}</content>` : "";
 		});
-		if (d) tail = tail.replaceAll(d, "").trim();
+		if (d && tail.includes(d)) {
+			const protectedSpans: Array<{ start: number; end: number }> = scanTaggedBlocks(tail);
+			FENCE_BLOCK_RE.lastIndex = 0;
+			for (let match = FENCE_BLOCK_RE.exec(tail); match; match = FENCE_BLOCK_RE.exec(tail)) {
+				protectedSpans.push({ start: match.index, end: match.index + match[0].length });
+			}
+			const escapedDraft = d.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+			const bareRepeat = new RegExp(`(^|\\r?\\n[ \\t]*\\r?\\n)[ \\t]*${escapedDraft}(?=[ \\t]*(?:\\r?\\n[ \\t]*\\r?\\n|$))`, "g");
+			tail = tail.replace(bareRepeat, (whole: string, gap: string, offset: number) =>
+				protectedSpans.some((span) => span.start < offset + whole.length && span.end > offset + gap.length) ? whole : gap,
+			).trim();
+		}
 		return dedupeIdenticalBlocks([base, tail].filter(Boolean).join("\n\n"));
 	}
 	if (!d) return dedupeIdenticalBlocks(t);

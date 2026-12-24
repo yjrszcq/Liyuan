@@ -76,12 +76,18 @@ test("formatTailStart：标签/围栏取更早者；都没有 → -1", () => {
 
 test("mergeFinalText：最终回复保留纯文本、多语言及混合格式尾块，工具过程仍过滤", () => {
 	const draft = "她合上了书。";
-	for (const footer of ["СТАТУС САСКЕ:\nВода: 3", "状态\n饮水 3", "<status>饮水 3</status>", "```\n饮水 3\n```", "说明\n<status>饮水 3</status>\n食物 2"]) {
+	for (const footer of [
+		"СТАТУС САСКЕ:\nВода: 3", "状态\n饮水 3", "<status>饮水 3</status>", "```\n饮水 3\n```", "说明\n<status>饮水 3</status>\n食物 2",
+		`<status>${draft}\n饮水:3</status>`, `<status>\n\n${draft}\n\n饮水:3</status>`, `<div><b>${draft}</b></div>`,
+		`\`\`\`\n\n${draft}\n\n饮水:3\n\`\`\``, `状态\n最后动作: ${draft}`, `状态\n${draft}\n饮水:3`, `${draft}这项动作已完成。`,
+	]) {
 		assert.equal(mergeFinalText(draft, `我要先查资料。\n${footer}`, footer), `${draft}\n\n${footer}`);
 	}
 	const terminal = `<thinking>私有推演</thinking>\n${draft}\n\nСТАТУС: 3`;
 	assert.equal(mergeFinalText(draft, terminal, terminal), `${draft}\n\nСТАТУС: 3`);
 	assert.equal(mergeFinalText(draft, draft, draft), draft);
+	const repeated = `${draft}\nСТАТУС: 3`;
+	assert.equal(mergeFinalText(draft, repeated, repeated), `${draft}\n\nСТАТУС: 3`, "开头独立正文行仍去重");
 });
 
 // ---------- ①b 逐字相同格式块去重（8/10 实弹：双指令源下状态栏输出两遍） ----------
