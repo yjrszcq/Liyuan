@@ -204,7 +204,26 @@ function hostCanvasColor(): string | null {
 	return null;
 }
 
+function hostColorScheme(): "dark" | "light" {
+	return document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light";
+}
+
+function syncPageFrameElementCanvas(frame: HTMLIFrameElement): void {
+	const color = hostCanvasColor();
+	if (!color) return;
+	const computed = getComputedStyle(frame);
+	const marker = frame.getAttribute("data-liyuan-host-canvas");
+	const owned = marker !== null && computed.backgroundColor === marker;
+	const transparent = computed.backgroundColor === "rgba(0, 0, 0, 0)" && computed.backgroundImage === "none";
+	if ((owned || transparent) && computed.backgroundImage === "none") {
+		frame.style.backgroundColor = color;
+		frame.style.colorScheme = hostColorScheme();
+		frame.setAttribute("data-liyuan-host-canvas", color);
+	}
+}
+
 function syncPageFrameCanvas(frame: HTMLIFrameElement): void {
+	syncPageFrameElementCanvas(frame);
 	const frameDocument = frame.contentDocument;
 	const color = hostCanvasColor();
 	if (!frameDocument || !color) return;
