@@ -4100,7 +4100,7 @@ export default function App() {
 									{blocks.map((b, bi) =>
 										b.kind === "backstage" ? (
 											<BackstageGroup
-												key={`bs-${b.idx}`}
+												key={`${sessionIdRef.current}-bs-${b.idx}`}
 												msgs={b.msgs}
 												fallbackName={charName}
 												open={bi === blocks.length - 1}
@@ -4108,7 +4108,7 @@ export default function App() {
 											/>
 										) : (
 											<Bubble
-												key={b.idx}
+												key={`${sessionIdRef.current}-msg-${b.idx}`}
 												msg={b.msg}
 												floor={b.floor}
 												fallbackName={b.msg.channel === "user" ? userName || t("你") : charName}
