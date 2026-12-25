@@ -12,6 +12,7 @@ import { apiGet, apiGetCacheClear, apiPost, type CardResponse } from "../api.ts"
 import { buildCardAuthoringPreview, CARD_PREVIEW_SANDBOX, cardPreviewUrl } from "../cardAuthoringPreview.ts";
 import { IconBack, IconClose, IconEdit, IconList } from "./icons.tsx";
 import { PreviewEventList, type PreviewEvent } from "./PreviewRunner.tsx";
+import { useWatchPanelsTick } from "./kit.tsx";
 import "./CardStudio.css";
 import { t } from "../i18n/index.ts";
 
@@ -162,6 +163,8 @@ export function CardStudio({
 	}, [preview]);
 	const frame = useRef<HTMLIFrameElement>(null);
 	const active = useRef(true);
+	const panelRefreshTick = useWatchPanelsTick();
+	const lastPanelRefreshTick = useRef(panelRefreshTick);
 
 	useEffect(() => {
 		active.current = true;
@@ -211,6 +214,12 @@ export function CardStudio({
 			if (active.current) setError(e instanceof Error ? e.message : String(e));
 		}
 	};
+
+	useEffect(() => {
+		if (panelRefreshTick === lastPanelRefreshTick.current) return;
+		lastPanelRefreshTick.current = panelRefreshTick;
+		void refreshAll();
+	}, [panelRefreshTick]);
 
 	useEffect(() => {
 		let cancelled = false;

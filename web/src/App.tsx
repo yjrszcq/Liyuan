@@ -1790,6 +1790,7 @@ export default function App() {
 						apiGetCacheClear("/api/card");
 						apiGetCacheClear("/api/lorebook");
 						apiGetCacheClear("/api/chats/assets");
+						bumpWatchPanels();
 						setAgentTick((x) => x + 1);
 					} else if (frame.state === "clear") {
 						setBtwStreaming(false);
