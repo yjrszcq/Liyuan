@@ -196,6 +196,31 @@ function ScriptFrame({
 	);
 }
 
+function hostCanvasColor(): string | null {
+	for (const element of [document.body, document.documentElement]) {
+		const color = getComputedStyle(element).backgroundColor;
+		if (color && color !== "rgba(0, 0, 0, 0)") return color;
+	}
+	return null;
+}
+
+function syncPageFrameCanvas(frame: HTMLIFrameElement): void {
+	const frameDocument = frame.contentDocument;
+	const color = hostCanvasColor();
+	if (!frameDocument || !color) return;
+	for (const element of [frameDocument.documentElement, frameDocument.body]) {
+		if (!element) continue;
+		const computed = getComputedStyle(element);
+		const marker = element.getAttribute("data-liyuan-host-canvas");
+		const owned = marker !== null && computed.backgroundColor === marker;
+		const transparent = computed.backgroundColor === "rgba(0, 0, 0, 0)" && computed.backgroundImage === "none";
+		if ((owned || transparent) && computed.backgroundImage === "none") {
+			element.style.backgroundColor = color;
+			element.setAttribute("data-liyuan-host-canvas", color);
+		}
+	}
+}
+
 export function ScriptHost({ scripts }: { scripts: AuthorScript[] }) {
 	const generation = authorScriptSig(scripts);
 	const ownerMapRef = useRef<WeakMap<Element, string>>(new WeakMap());
@@ -219,6 +244,59 @@ export function ScriptHost({ scripts }: { scripts: AuthorScript[] }) {
 	if (typeof window !== "undefined" && scripts.length) {
 		(window as HostWindow)[AUTHOR_SCRIPTS_GLOBAL] = scripts;
 	}
+
+	useEffect(() => {
+		const frameCleanups = new Set<() => void>();
+		const seenFrames = new WeakSet<HTMLIFrameElement>();
+		const setupFrame = (frame: HTMLIFrameElement) => {
+			if (seenFrames.has(frame)) return;
+			seenFrames.add(frame);
+			const sync = () => syncPageFrameCanvas(frame);
+			const frameObservers: MutationObserver[] = [];
+			const onLoad = () => {
+				for (const observer of frameObservers) observer.disconnect();
+				frameObservers.length = 0;
+				sync();
+				const frameDocument = frame.contentDocument;
+				if (!frameDocument) return;
+				for (const element of [frameDocument.documentElement, frameDocument.body]) {
+					if (!element) continue;
+					const observer = new MutationObserver(sync);
+					observer.observe(element, { attributes: true, attributeFilter: ["class", "style"] });
+					frameObservers.push(observer);
+				}
+			};
+			frame.addEventListener("load", onLoad);
+			onLoad();
+			frameCleanups.add(() => {
+				frame.removeEventListener("load", onLoad);
+				for (const observer of frameObservers) observer.disconnect();
+			});
+		};
+		const setupNode = (node: Node) => {
+			if (node instanceof HTMLIFrameElement && node.matches("iframe[data-bhx-page]")) setupFrame(node);
+			if (node instanceof Element) {
+				for (const frame of node.querySelectorAll<HTMLIFrameElement>("iframe[data-bhx-page]")) setupFrame(frame);
+			}
+		};
+		const syncExistingFrames = () => {
+			for (const frame of document.querySelectorAll<HTMLIFrameElement>("iframe[data-bhx-page]")) syncPageFrameCanvas(frame);
+		};
+		const domObserver = new MutationObserver((mutations) => {
+			for (const mutation of mutations) {
+				for (const node of mutation.addedNodes) setupNode(node);
+			}
+		});
+		domObserver.observe(document.body, { childList: true, subtree: true });
+		const themeObserver = new MutationObserver(syncExistingFrames);
+		themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+		for (const frame of document.querySelectorAll<HTMLIFrameElement>("iframe[data-bhx-page]")) setupFrame(frame);
+		return () => {
+			domObserver.disconnect();
+			themeObserver.disconnect();
+			for (const cleanup of frameCleanups) cleanup();
+		};
+	}, [generation]);
 
 	useEffect(() => {
 		const currentScripts = scriptsRef.current;

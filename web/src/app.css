@@ -123,7 +123,7 @@ html[data-theme="dark"] .msg-user {
 	background: linear-gradient(165deg, #24201d 0%, var(--surface) 100%);
 }
 
-html[data-theme="dark"] .msg-char {
+html[data-theme="dark"] .msg-char:not(.msg-stage) {
 	background: color-mix(in srgb, var(--surface) 92%, var(--accent-wash));
 }
 
@@ -8473,9 +8473,24 @@ label.drawer-btn {
 	max-width: none;
 	box-shadow: none;
 }
+.msg.msg-stage > .mes_block {
+	display: flex;
+	flex-direction: column;
+	align-items: stretch;
+}
+.msg.msg-stage > .mes_block > .mes_text {
+	order: 1;
+}
+.msg.msg-stage > .mes_block > iframe[data-bhx-page] {
+	order: 2;
+}
+.msg.msg-stage > .mes_block > .msg-actions {
+	order: 3;
+}
 .msg.msg-stage .msg-html-seamless {
 	margin: 0;
 }
+
 
 /* 三档程序卡：视口高度帧，避免 120px 裁切 fixed 全屏 UI */
 .msg-html-program {
