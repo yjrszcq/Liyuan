@@ -927,6 +927,14 @@ export default function App() {
 	const [loadedWorldbooks, setLoadedWorldbooks] = useState<string[]>([]);
 	const [cardGreetings, setCardGreetings] = useState<string[]>([]);
 	const [cardGreetingIndex, setCardGreetingIndex] = useState<number>(0);
+	const cardGreetingMeta = useMemo(() => {
+		const nonempty = cardGreetings
+			.map((text, index) => ({ text, index }))
+			.filter((g) => g.text.trim());
+		if (nonempty.length === 0) return null;
+		const pos = nonempty.findIndex((g) => g.index === cardGreetingIndex);
+		return { index: pos >= 0 ? pos : 0, total: nonempty.length };
+	}, [cardGreetings, cardGreetingIndex]);
 	const [scriptButtons, setScriptButtons] = useState<Array<{ scriptId: string; name: string; eventId: string }>>([]);
 	const lastPresetNameRef = useRef<string | undefined>(undefined);
 	const runtimeFetchSeqRef = useRef(0);
@@ -3280,12 +3288,13 @@ export default function App() {
 				setFsSelection(null);
 				setChatAssetTick((n) => n + 1);
 				bumpWatchPanels();
+				void refreshAvatars();
 				dismissWelcome();
 			} catch (err) {
 				pushToast("error", err instanceof Error ? err.message : String(err));
 			}
 		},
-		[dismissWelcome, pushToast],
+		[dismissWelcome, pushToast, refreshAvatars],
 	);
 
 	const openPanelFromWelcome = (
@@ -4214,17 +4223,19 @@ export default function App() {
 													greetingOnly &&
 													b.msg.channel === "greeting"
 														? {
-																// 优先消息自带序号（与正文同源），避免 API 轮询滞后
-																index:
-																	b.msg.greetingPick?.index ??
-																	greetingMeta?.index ??
-																	0,
-																total: Math.max(
-																	1,
-																	b.msg.greetingPick?.total ??
-																		greetingMeta?.total ??
-																		1,
-																),
+																		// 数量以当前卡元数据为准，消息序号仅作回退
+																		index:
+																				greetingMeta?.index ??
+																				cardGreetingMeta?.index ??
+																				b.msg.greetingPick?.index ??
+																				0,
+																			total: Math.max(
+																				1,
+																				cardGreetingMeta?.total ??
+																				greetingMeta?.total ??
+																				b.msg.greetingPick?.total ??
+																				1,
+																		),
 																onPrev: () => switchGreeting("prev"),
 																onNext: () => switchGreeting("next"),
 															}
