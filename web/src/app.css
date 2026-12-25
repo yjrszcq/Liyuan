@@ -8472,19 +8472,17 @@ label.drawer-btn {
 	padding: 0;
 	max-width: none;
 	box-shadow: none;
-}
-.msg.msg-stage > .mes_block {
 	display: flex;
 	flex-direction: column;
 	align-items: stretch;
 }
-.msg.msg-stage > .mes_block > .mes_text {
+.msg.msg-stage > .mes_text {
 	order: 1;
 }
-.msg.msg-stage > .mes_block > iframe[data-bhx-page] {
+.msg.msg-stage > iframe[data-bhx-page] {
 	order: 2;
 }
-.msg.msg-stage > .mes_block > .msg-actions {
+.msg.msg-stage > .msg-actions {
 	order: 3;
 }
 .msg.msg-stage .msg-html-seamless {
